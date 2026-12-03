@@ -589,6 +589,11 @@ impl App {
             self.sponsors.forget_interests();
         }
         let changed = serde_json::to_string(&s).ok() != serde_json::to_string(&self.settings).ok();
+        if !s.sound && self.settings.sound {
+            if let Some(snd) = self.sounds.as_mut() {
+                snd.release();
+            }
+        }
         self.settings = s;
         if changed {
             self.settings.save();
