@@ -139,11 +139,10 @@ fn pick() -> Vec<f32> {
 }
 
 impl Sounds {
+    /// Builds the effect bank without opening an audio output. The output is
+    /// opened on the first sound and released when sounds are turned off, so a
+    /// silent app never holds the speakers or Bluetooth headphones.
     pub fn new() -> Self {
-        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().ok();
-        if let Some(s) = sink.as_mut() {
-            s.log_on_drop(false);
-        }
         let bank = vec![
             (Sfx::Plop, plop()),
             (Sfx::Crunch, crunch()),
@@ -153,10 +152,24 @@ impl Sounds {
             (Sfx::Error, error()),
             (Sfx::Pick, pick()),
         ];
-        Sounds { sink, bank, last: Default::default() }
+        Sounds { sink: None, bank, last: Default::default() }
+    }
+
+    /// Closes the audio output; the next sound opens it again.
+    pub fn release(&mut self) {
+        self.sink = None;
+    }
+
+    fn open_output() -> Option<rodio::MixerDeviceSink> {
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().ok()?;
+        sink.log_on_drop(false);
+        Some(sink)
     }
 
     pub fn play(&mut self, sfx: Sfx, volume: f32) {
+        if self.sink.is_none() {
+            self.sink = Self::open_output();
+        }
         let Some(sink) = &self.sink else { return };
         // Avoid machine-gun repetition.
         let now = std::time::Instant::now();
