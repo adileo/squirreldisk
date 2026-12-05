@@ -67,7 +67,17 @@ fn main() {
     // Anything else opens the app, scanning the folder given if any (from a
     // terminal, the file manager's menu or `open --args`; macOS may add a
     // `-psn_…` argument, hence skipping flags).
-    let folder = args.iter().find(|a| !a.starts_with('-')).map(|a| cli::absolute(std::path::Path::new(a)));
+    //
+    // Quotes are trimmed because a drive root reaches here as `H:\"`: Windows
+    // reads the trailing backslash of `"H:\"` as escaping the closing quote,
+    // so the quote lands inside the argument. Without this the path isn't a
+    // folder and the app exits silently, looking like it never opened.
+    let folder = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .map(|a| a.trim_matches('"'))
+        .filter(|a| !a.is_empty())
+        .map(|a| cli::absolute(std::path::Path::new(a)));
     if let Some(f) = folder.as_ref().filter(|f| !f.is_dir()) {
         eprintln!("squirreldisk: {}: not a folder\n\n{}", f.display(), cli::USAGE);
         std::process::exit(2);

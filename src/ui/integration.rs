@@ -103,19 +103,29 @@ mod imp {
     /// Per-user verbs: on a folder, a folder's background and a drive. On
     /// Windows 11 they're under "Show more options" (the new menu only
     /// takes packaged apps). The installer removes them on uninstall.
-    const KEYS: [(&str, &str); 3] = [
-        (r"Software\Classes\Directory\shell\SquirrelDisk", "%1"),
-        (r"Software\Classes\Directory\Background\shell\SquirrelDisk", "%V"),
-        (r"Software\Classes\Drive\shell\SquirrelDisk", "%1"),
+    ///
+    /// `quote_arg` is false for drives: a drive root always ends with a
+    /// backslash, and `"H:\"` makes Windows escape the closing quote, so the
+    /// app would receive `H:"` and silently fail to open. Drive letters never
+    /// contain spaces, so the argument doesn't need quoting there.
+    const KEYS: [(&str, &str, bool); 3] = [
+        (r"Software\Classes\Directory\shell\SquirrelDisk", "%1", true),
+        (r"Software\Classes\Directory\Background\shell\SquirrelDisk", "%V", true),
+        (r"Software\Classes\Drive\shell\SquirrelDisk", "%1", false),
     ];
 
     pub fn set_folder_menu(on: bool, target: &Path, label: &str) -> std::io::Result<()> {
         let exe = target.to_string_lossy();
-        for (key, arg) in KEYS {
+        for (key, arg, quote_arg) in KEYS {
             if on {
                 set(key, None, label)?;
                 set(key, Some("Icon"), &format!("\"{exe}\",0"))?;
-                set(&format!(r"{key}\command"), None, &format!("\"{exe}\" \"{arg}\""))?;
+                let command = if quote_arg {
+                    format!("\"{exe}\" \"{arg}\"")
+                } else {
+                    format!("\"{exe}\" {arg}")
+                };
+                set(&format!(r"{key}\command"), None, &command)?;
             } else {
                 // SAFETY: valid null-terminated string; a missing key is fine.
                 unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(key).as_ptr()) };
