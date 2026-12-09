@@ -372,6 +372,32 @@ pub fn truncate(painter: &Painter, text: &str, font: &FontId, max_w: f32) -> Str
     chars[..lo].iter().collect::<String>() + "\u{2026}"
 }
 
+/// [`truncate`] for a path: keeps its start (the drive and first folder)
+/// and as much of its end as fits, which is the part that tells paths apart.
+pub fn truncate_path(painter: &Painter, path: &str, font: &FontId, max_w: f32) -> String {
+    let w = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+    if w(path) <= max_w {
+        return path.to_string();
+    }
+    let chars: Vec<char> = path.chars().collect();
+    let head_len = chars.iter().enumerate().find(|(i, c)| *i >= 3 && matches!(**c, '/' | '\\')).map_or(0, |(i, _)| i + 1).min(12);
+    let head = chars[..head_len].iter().collect::<String>() + "\u{2026}";
+    let tail = |n: usize| head.clone() + &chars[chars.len() - n..].iter().collect::<String>();
+    let (mut lo, mut hi) = (0usize, chars.len() - head_len);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if w(&tail(mid)) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 {
+        return truncate(painter, path, font, max_w);
+    }
+    tail(lo)
+}
+
 // ---------------------------------------------------------------------------
 // Vector icons
 

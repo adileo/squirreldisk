@@ -86,6 +86,7 @@ impl App {
                 self.confirm_delete_modal(ctx, session, items, mode, backup_folder, backup_remote, ack, secure)
             }
             Modal::Deleting { session, finished_at } => self.deleting_modal(ctx, session, finished_at),
+            Modal::SharedFiles { session, everywhere, all, scroll, finished_at } => self.shared_files_modal(ctx, session, everywhere, all, scroll, finished_at),
             Modal::Error { title: t, message } => self.error_modal(ctx, t, message),
             Modal::SshAuth { host, path, secret, retry } => self.ssh_auth_modal(ctx, host, path, secret, retry),
             Modal::Update { scroll, content_h } => self.update_modal(ctx, scroll, content_h),
@@ -822,6 +823,11 @@ impl App {
         let theme = self.theme.clone();
         let Some(job) = self.sessions.get(session).and_then(|s| s.delete.clone()) else { return None };
         let finished = job.finished.load(Ordering::Relaxed);
+        // secure erase waits for an answer about the shared files
+        if !finished && job.asking.load(Ordering::Relaxed) && job.answer.lock().unwrap().is_none() {
+            self.modal_opened = Instant::now();
+            return self.shared_files_modal(ctx, session, false, false, 0.0, None);
+        }
         if finished && finished_at.is_none() {
             finished_at = Some(Instant::now());
             let errs = job.errors.lock().unwrap().len();
@@ -845,9 +851,30 @@ impl App {
         let items_total = job.total_items.load(Ordering::Relaxed);
         let mut close = false;
         let mut cancel = false;
-        let h = 380.0 + if errors.is_empty() { 0.0 } else { 90.0 };
+        // secure erase: what became of the files shared with other places
+        let count = |n: u64| crate::tree::fmt_count(n);
+        let (unlinked, kept, erased) = (job.unlinked.load(Ordering::Relaxed), job.kept.load(Ordering::Relaxed), job.erased_everywhere.load(Ordering::Relaxed));
+        let note: Option<(String, &str)> = if !finished {
+            None
+        } else if unlinked == 1 {
+            Some((tr("1 file was removed here, but not overwritten").to_string(), tr("The data also has a name elsewhere, so it is still on this disk.")))
+        } else if unlinked > 1 {
+            Some((trf("{count} files were removed here, but not overwritten", &[("count", &count(unlinked))]), tr("The data also has a name elsewhere, so it is still on this disk.")))
+        } else if kept == 1 {
+            Some((tr("1 shared file was kept").to_string(), tr("Nothing was changed there.")))
+        } else if kept > 1 {
+            Some((trf("{count} shared files were kept", &[("count", &count(kept))]), tr("Nothing was changed there.")))
+        } else if erased == 1 {
+            Some((tr("1 shared file was erased everywhere").to_string(), tr("The other names are still there, but empty.")))
+        } else if erased > 1 {
+            Some((trf("{count} shared files were erased everywhere", &[("count", &count(erased))]), tr("The other names are still there, but empty.")))
+        } else {
+            None
+        };
+        let mut show_shared = false;
+        let h = 380.0 + if errors.is_empty() { 0.0 } else { 90.0 } + if note.is_some() { 66.0 } else { 0.0 };
         let time = self.time;
-        modal_frame(ctx, self.modal_opened, Vec2::new(520.0, h), &theme, |ui, card| {
+        modal_frame(ctx, self.modal_opened, Vec2::new(if note.is_some() { 580.0 } else { 520.0 }, h), &theme, |ui, card| {
             let p = ui.painter();
             let c = Pos2::new(card.center().x, card.top() + 120.0);
             let disp = ui.ctx().animate_value_with_time(Id::new("del-frac"), if finished { 1.0 } else { frac }, 0.25);
@@ -897,6 +924,19 @@ impl App {
                     let e = widgets::truncate(p, e, &font(11.0), r.width() - 24.0);
                     p.text(r.left_top() + Vec2::new(12.0, 32.0 + k as f32 * 15.0), Align2::LEFT_CENTER, e, font(11.0), theme.text_dim);
                 }
+                y += 90.0;
+            }
+            if let Some((head, body)) = &note {
+                let r = Rect::from_min_size(Pos2::new(card.left() + 28.0, y), Vec2::new(card.width() - 56.0, 56.0));
+                p.rect_filled(r, cr(10.0), with_alpha(theme.bg_bottom, 0.45));
+                p.rect_stroke(r, cr(10.0), Stroke::new(1.0, with_alpha(theme.stroke, 0.8)), egui::StrokeKind::Inside);
+                widgets::draw_icon(p, Icon::Copies, Rect::from_center_size(Pos2::new(r.left() + 20.0, r.center().y), Vec2::splat(16.0)), theme.accent);
+                let room = r.width() - 40.0 - 118.0;
+                p.text(Pos2::new(r.left() + 40.0, r.top() + 19.0), Align2::LEFT_CENTER, widgets::truncate(p, head, &bold(12.5), room), bold(12.5), theme.text);
+                p.text(Pos2::new(r.left() + 40.0, r.top() + 37.0), Align2::LEFT_CENTER, widgets::truncate(p, body, &font(11.0), room), font(11.0), theme.text_dim);
+                let b = Rect::from_min_size(Pos2::new(r.right() - 108.0, r.center().y - 16.0), Vec2::new(98.0, 32.0));
+                mark("del-shared", b);
+                show_shared = widgets::button(ui, b, Id::new("del-shared"), tr("Show files"), None, BtnStyle::Subtle, &theme).clicked();
             }
             let b = Rect::from_min_size(Pos2::new(card.center().x - 60.0, card.bottom() - 58.0), Vec2::new(120.0, 38.0));
             if finished {
@@ -914,7 +954,199 @@ impl App {
             }
             return None;
         }
+        if show_shared {
+            self.modal_opened = Instant::now();
+            return Some(Modal::SharedFiles { session, everywhere: false, all: true, scroll: 0.0, finished_at });
+        }
         Some(Modal::Deleting { session, finished_at })
+    }
+
+    /// Secure erase and files that share their data (hard links) with files
+    /// outside the selection. While the job waits (`finished_at` is empty):
+    /// the question what to do with them, the safe answer selected. Once it
+    /// is over: the list of what was done with each.
+    fn shared_files_modal(&mut self, ctx: &egui::Context, session: usize, mut everywhere: bool, mut all: bool, mut scroll: f32, finished_at: Option<Instant>) -> Option<Modal> {
+        use crate::delete::{Outcome, SharedChoice, SharedFile};
+        const ROW: f32 = 44.0;
+        let theme = self.theme.clone();
+        let job = self.sessions.get(session).and_then(|s| s.delete.clone())?;
+        let review = finished_at.is_some();
+        if !review && !job.asking.load(Ordering::Relaxed) {
+            // answered or stopped meanwhile: back to the progress
+            return Some(Modal::Deleting { session, finished_at: None });
+        }
+        let shared = job.shared.lock().unwrap().clone();
+        let outcomes = if review { job.outcomes.lock().unwrap().clone() } else { Vec::new() };
+        let count = |n: usize| crate::tree::fmt_count(n as u64);
+        let n = shared.len();
+        let locked = shared.iter().filter(|f| f.here_only).count();
+        let erasable = n - locked;
+        let visible = if review { n.min(8) } else if all { n.min(6) } else { n.min(3) };
+        let list_h = visible as f32 * ROW;
+        let more = !review && !all && n > visible;
+        let sub_h = if review { 18.0 } else { 36.0 };
+        let head = 58.0 + sub_h + 14.0;
+        let question_h = if review { 0.0 } else { 68.0 + if more { 34.0 } else { 6.0 } + if locked > 0 { 58.0 } else { 0.0 } };
+        let height = head + list_h + question_h + 84.0;
+        let (mut go, mut keep, mut back) = (false, false, false);
+        modal_frame(ctx, self.modal_opened, Vec2::new(640.0, height), &theme, |ui, card| {
+            let x0 = card.left() + 28.0;
+            let w = card.width() - 56.0;
+            let heading = if review {
+                tr("Files shared with other places").to_string()
+            } else if n == 1 {
+                tr("1 file is also stored elsewhere").to_string()
+            } else {
+                trf("{count} files are also stored elsewhere", &[("count", &count(n))])
+            };
+            title(ui, card, &heading, None, &theme);
+            let sub = if review { tr("What was done with each of them.") } else { tr("Everything else was securely erased. These files share their data with files outside what you selected.") };
+            wrapped(ui, Pos2::new(x0, card.top() + 58.0), w, sub, font(12.5), theme.text_dim);
+            if close_button(ui, card, &theme) {
+                keep = true;
+                back = true;
+            }
+            // the files, scrolling when there are more than fit
+            let body = Rect::from_min_size(Pos2::new(card.left(), card.top() + head), Vec2::new(card.width(), list_h));
+            let overflow = (n as f32 * ROW - list_h).max(0.0);
+            if !more && ui.rect_contains_pointer(body) {
+                scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+            }
+            scroll = if more { 0.0 } else { scroll.clamp(0.0, overflow) };
+            let small = font(11.0);
+            // "also at <where>", the path shortened in its middle to fit `room`
+            let also_at = |p: &egui::Painter, f: &SharedFile, room: f32| {
+                let Some(first) = f.others.first() else { return String::new() };
+                let fill = |path: &str| match f.others.len() {
+                    1 => trf("also at {path}", &[("path", &path)]),
+                    k => trf("also at {path} and {count} more", &[("path", &path), ("count", &count(k - 1))]),
+                };
+                let around = p.layout_no_wrap(fill(""), small.clone(), Color32::WHITE).size().x;
+                fill(&widgets::truncate_path(p, first, &small, room - around))
+            };
+            {
+                let p = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
+                let width = |s: String| p.layout_no_wrap(s, small.clone(), Color32::WHITE).size().x;
+                let line = w - 48.0;
+                let first = (scroll / ROW).floor() as usize;
+                for (k, f) in shared.iter().enumerate().skip(first).take(visible + 1) {
+                    let r = Rect::from_min_size(Pos2::new(x0, body.top() + k as f32 * ROW - scroll), Vec2::new(w, ROW - 4.0));
+                    let outcome = outcomes.get(k).copied();
+                    let (icon, col, second) = match outcome {
+                        // the question: where the other names are
+                        None if !f.here_only => (Icon::Copies, theme.accent, also_at(&p, f, line)),
+                        None if f.others.is_empty() => (Icon::Shield, theme.warn, tr("only removed here: its other places weren't found").to_string()),
+                        None => {
+                            let around = width(trf("only removed here: {places}", &[("places", &"")]));
+                            (Icon::Shield, theme.warn, trf("only removed here: {places}", &[("places", &also_at(&p, f, line - around))]))
+                        }
+                        // afterwards: what was done
+                        Some(o) => {
+                            let (icon, col, what) = match o {
+                                Outcome::Unlinked => (Icon::Copies, theme.warn, tr("removed here, not overwritten")),
+                                Outcome::Erased => (Icon::Check, theme.ok, tr("erased everywhere")),
+                                Outcome::Kept | Outcome::Pending => (Icon::Copies, theme.text_dim, tr("kept")),
+                                Outcome::Failed => (Icon::Warning, theme.danger, tr("failed, still there")),
+                            };
+                            let what = if f.others.is_empty() { what.to_string() } else { format!("{what} · ") };
+                            let places = also_at(&p, f, line - width(what.clone()));
+                            (icon, col, what + &places)
+                        }
+                    };
+                    p.rect_filled(r, cr(10.0), with_alpha(theme.bg_bottom, 0.45));
+                    widgets::draw_icon(&p, icon, Rect::from_center_size(Pos2::new(r.left() + 18.0, r.center().y), Vec2::splat(14.0)), col);
+                    let lw = w - 150.0;
+                    let name = f.path.rsplit(['/', '\\']).next().unwrap_or(&f.path);
+                    p.text(Pos2::new(r.left() + 36.0, r.top() + 13.0), Align2::LEFT_CENTER, widgets::truncate(&p, name, &bold(12.5), lw), bold(12.5), theme.text);
+                    let second_col = if outcome.is_none() && f.here_only { theme.warn } else { theme.text_dim };
+                    p.text(Pos2::new(r.left() + 36.0, r.top() + 28.0), Align2::LEFT_CENTER, widgets::truncate(&p, &second, &small, line), small.clone(), second_col);
+                    p.text(Pos2::new(r.right() - 12.0, r.top() + 13.0), Align2::RIGHT_CENTER, fmt_size(f.size), bold(12.5), theme.text_dim);
+                }
+                if overflow > 0.0 && !more {
+                    // where we are in the list
+                    let track = list_h - 4.0;
+                    let thumb = (track * list_h / (n as f32 * ROW)).max(24.0);
+                    let top = body.top() + (track - thumb) * scroll / overflow;
+                    p.rect_filled(Rect::from_min_size(Pos2::new(card.right() - 18.0, top), Vec2::new(4.0, thumb)), cr(2.0), with_alpha(theme.text_faint, 0.7));
+                }
+            }
+            let mut y = body.bottom();
+            if review {
+                let b = Rect::from_min_size(Pos2::new(card.right() - 148.0, card.bottom() - 60.0), Vec2::new(120.0, 38.0));
+                back |= widgets::button(ui, b, Id::new("shared-back"), tr("Back"), None, BtnStyle::Primary, &theme).clicked();
+                return;
+            }
+            if more {
+                ui.painter().text(Pos2::new(x0 + 4.0, y + 13.0), Align2::LEFT_CENTER, trf("and {count} more…", &[("count", &count(n - visible))]), font(12.0), theme.text_dim);
+                let b = Rect::from_min_size(Pos2::new(x0 + w - 90.0, y - 1.0), Vec2::new(90.0, 28.0));
+                mark("shared-all", b);
+                all = widgets::button(ui, b, Id::new("shared-all"), tr("Show all"), None, BtnStyle::Ghost, &theme).clicked();
+                y += 34.0;
+            } else {
+                y += 6.0;
+            }
+            if locked > 0 {
+                let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 48.0));
+                let p = ui.painter();
+                p.rect_filled(r, cr(10.0), with_alpha(theme.warn, 0.10));
+                p.rect_stroke(r, cr(10.0), Stroke::new(1.0, with_alpha(theme.warn, 0.35)), egui::StrokeKind::Inside);
+                widgets::draw_icon(p, Icon::Shield, Rect::from_center_size(Pos2::new(r.left() + 18.0, r.center().y), Vec2::splat(14.0)), theme.warn);
+                let text = if locked == 1 {
+                    tr("1 of them is only removed here, whatever you choose: its other place is protected or wasn't found.").to_string()
+                } else {
+                    trf("{count} of them are only removed here, whatever you choose: their other place is protected or wasn't found.", &[("count", &count(locked))])
+                };
+                let g = p.layout(text, font(12.0), theme.warn, w - 48.0);
+                p.galley(Pos2::new(r.left() + 36.0, r.center().y - g.size().y / 2.0), g, theme.warn);
+                y += 58.0;
+            }
+            // the answer: the safe one first, and selected
+            let cw = (w - 10.0) / 2.0;
+            let here = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(cw, 54.0));
+            let every = Rect::from_min_size(Pos2::new(x0 + cw + 10.0, y), Vec2::new(cw, 54.0));
+            mark("shared-here", here);
+            mark("shared-everywhere", every);
+            if widgets::choice_card(ui, here, Id::new("shared-here"), !everywhere, tr("Remove here only"), tr("The other files keep working"), Icon::Shield, &theme, true).clicked() {
+                everywhere = false;
+            }
+            if widgets::choice_card(ui, every, Id::new("shared-everywhere"), everywhere, tr("Erase everywhere"), tr("Destroys the other files too"), Icon::Warning, &theme, true).clicked() {
+                everywhere = true;
+            }
+            let (label, style, icon, bw) = if !everywhere {
+                (tr("Remove here").to_string(), BtnStyle::Primary, None, 150.0)
+            } else if erasable == 1 {
+                (tr("Erase 1 file everywhere").to_string(), BtnStyle::Danger, Some(Icon::Trash), 250.0)
+            } else {
+                (trf("Erase {count} files everywhere", &[("count", &count(erasable))]), BtnStyle::Danger, Some(Icon::Trash), 250.0)
+            };
+            let b = Rect::from_min_size(Pos2::new(card.right() - 28.0 - bw, card.bottom() - 60.0), Vec2::new(bw, 38.0));
+            mark("shared-go", b);
+            go = widgets::button(ui, b, Id::new("shared-go"), &label, icon, style, &theme).clicked();
+            let c = Rect::from_min_size(Pos2::new(b.left() - 130.0, card.bottom() - 60.0), Vec2::new(120.0, 38.0));
+            mark("shared-keep", c);
+            keep |= widgets::button(ui, c, Id::new("shared-keep"), tr("Keep them"), None, BtnStyle::Ghost, &theme).clicked();
+        });
+        if review {
+            if back {
+                self.modal_opened = Instant::now();
+                return Some(Modal::Deleting { session, finished_at });
+            }
+            return Some(Modal::SharedFiles { session, everywhere, all, scroll, finished_at });
+        }
+        // the job takes the answer and carries on: back to the progress
+        let choice = if go {
+            Some(if everywhere { SharedChoice::Everywhere } else { SharedChoice::HereOnly })
+        } else if keep {
+            Some(SharedChoice::Keep)
+        } else {
+            None
+        };
+        if let Some(c) = choice {
+            *job.answer.lock().unwrap() = Some(c);
+            self.modal_opened = Instant::now();
+            return Some(Modal::Deleting { session, finished_at: None });
+        }
+        Some(Modal::SharedFiles { session, everywhere, all, scroll, finished_at })
     }
 }
 

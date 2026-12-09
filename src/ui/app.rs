@@ -262,6 +262,10 @@ pub enum Modal {
     CloudAccount(Box<super::cloud::AccountForm>),
     ConfirmDelete { session: usize, items: Vec<DeleteItem>, mode: usize, backup_folder: String, backup_remote: String, ack: bool, secure: bool },
     Deleting { session: usize, finished_at: Option<Instant> },
+    /// Secure erase met files that share their data with files outside the
+    /// selection: the question what to do with them or, once the job is
+    /// over (`finished_at`), what was done with each.
+    SharedFiles { session: usize, everywhere: bool, all: bool, scroll: f32, finished_at: Option<Instant> },
     Error { title: String, message: String },
     /// ssh needs a key passphrase or a password.
     SshAuth { host: String, path: String, secret: String, retry: bool },
@@ -1022,7 +1026,7 @@ impl eframe::App for App {
         // keyboard shortcuts
         // ⌘, (Ctrl+, elsewhere) opens Settings from anywhere, like every Mac app.
         let open_settings = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Comma));
-        if open_settings && !matches!(self.modal, Some(Modal::Deleting { .. } | Modal::DupesRemoving { .. }) | Some(Modal::Settings)) {
+        if open_settings && !matches!(self.modal, Some(Modal::Deleting { .. } | Modal::SharedFiles { .. } | Modal::DupesRemoving { .. }) | Some(Modal::Settings)) {
             self.ctx_menu = None;
             self.open_modal(Modal::Settings);
         }
@@ -1030,7 +1034,7 @@ impl eframe::App for App {
         if esc {
             if self.ctx_menu.is_some() {
                 self.ctx_menu = None;
-            } else if self.modal.as_ref().is_some_and(|m| !matches!(m, Modal::Deleting { .. } | Modal::DupesRemoving { .. })) {
+            } else if self.modal.as_ref().is_some_and(|m| !matches!(m, Modal::Deleting { .. } | Modal::SharedFiles { .. } | Modal::DupesRemoving { .. })) {
                 self.modal = None;
             } else if self.drag.is_some() {
                 self.drag = None;

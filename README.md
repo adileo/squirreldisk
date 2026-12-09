@@ -88,7 +88,7 @@ To use a specific folder instead, set the `SQUIRRELDISK_CONFIG_DIR` environment 
 
 <p align="center"><img src="screenshots/collect.gif" alt="Dragging folders into the collector and deleting them" width="860"></p>
 
-**Secure erase.** When you delete for good, you can have every file overwritten three times with zeros, ones and random data (DoD 5220.22-M) before it's removed.
+**Secure erase.** When you delete for good, you can have every file overwritten three times with zeros, ones and random data (DoD 5220.22-M) before it's removed. Files that share their data with files outside what you selected (hard links) are left for last: on Windows the app shows where the other copies are and asks whether to remove yours only or erase the data everywhere; on macOS and Linux yours is removed and the data left alone.
 
 **Safe by design.** System folders, your home folder, whole drives and other essential locations are protected. App and settings folders ask for an extra confirmation before anything happens.
 

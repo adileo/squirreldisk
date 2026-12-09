@@ -6,6 +6,10 @@
 //! * `SQD_SHOT_AT=3,8`       seconds after launch at which to shoot
 //! * `SQD_MODAL=settings|settings-end|ssh|sshauth|rclone|delete` open a modal before shooting
 //! * `SQD_COLLECT=2`         collect the N biggest children of the root
+//! * `SQD_AUTODELETE=1|secure` delete what was collected (only under a
+//!   folder named `sqd-fake…`); `secure` erases it securely, and
+//!   `SQD_SHARED=here|everywhere|keep` answers its question about shared
+//!   files after the first screenshot (the third one shows the list)
 //! * `SQD_QUIT=1`            quit after the last screenshot
 //! * `SQD_FULLSCREEN=1`      go full screen at launch
 //! * `SQD_ZOOM=2`           draw everything twice as big (sharp screenshots
@@ -102,7 +106,8 @@ impl App {
                     if fake && std::env::var("SQD_AUTODELETE").is_ok() {
                         self.open_delete_confirm(0);
                         if let Some(Modal::ConfirmDelete { items, .. }) = self.modal.take() {
-                            self.start_delete(0, items, crate::delete::Mode::Permanent);
+                            let secure = std::env::var("SQD_AUTODELETE").as_deref() == Ok("secure");
+                            self.start_delete(0, items, if secure { crate::delete::Mode::SecureErase } else { crate::delete::Mode::Permanent });
                         }
                     }
                 }
@@ -116,6 +121,30 @@ impl App {
             }
         }
         let Some(prefix) = self.debug.prefix.clone() else { return };
+        // SQD_SHARED: the question of a secure erase about shared files. The
+        // first screenshot shows it, the second the result, the third the list.
+        if let Ok(answer) = std::env::var("SQD_SHARED") {
+            use crate::delete::SharedChoice;
+            let taken = self.debug.taken;
+            match &mut self.modal {
+                Some(Modal::SharedFiles { session, everywhere, finished_at: None, .. }) => {
+                    *everywhere = answer == "everywhere";
+                    if taken >= 1 {
+                        if let Some(job) = self.sessions.get(*session).and_then(|s| s.delete.clone()) {
+                            *job.answer.lock().unwrap() = Some(match answer.as_str() {
+                                "everywhere" => SharedChoice::Everywhere,
+                                "keep" => SharedChoice::Keep,
+                                _ => SharedChoice::HereOnly,
+                            });
+                        }
+                    }
+                }
+                Some(Modal::Deleting { session, finished_at: Some(t) }) if taken == 2 => {
+                    self.modal = Some(Modal::SharedFiles { session: *session, everywhere: false, all: true, scroll: 0.0, finished_at: Some(*t) });
+                }
+                _ => {}
+            }
+        }
         if self.debug.modal_done && std::env::var("SQD_MODAL").as_deref() == Ok("settings-end") {
             self.settings_scroll = f32::MAX; // clamped to the end once the height is known
         }
@@ -167,8 +196,13 @@ impl App {
         for img in images {
             let path = format!("{prefix}-{}.bmp", self.debug.taken);
             let _ = write_bmp(&path, &img);
-            let _ = std::process::Command::new("sips").args(["-s", "format", "png", &path, "--out", &path.replace(".bmp", ".png")]).output();
-            let _ = std::fs::remove_file(&path);
+            // macOS can turn it into a PNG itself; elsewhere the BMP stays
+            // (and no program is started by its bare name)
+            #[cfg(target_os = "macos")]
+            {
+                let _ = std::process::Command::new("sips").args(["-s", "format", "png", &path, "--out", &path.replace(".bmp", ".png")]).output();
+                let _ = std::fs::remove_file(&path);
+            }
             self.debug.taken += 1;
             if self.debug.taken >= self.debug.shots.len() && std::env::var("SQD_QUIT").is_ok() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
