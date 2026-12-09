@@ -12,6 +12,9 @@ mod rclone;
 mod safety;
 mod scan;
 mod settings;
+mod sys;
+#[cfg(test)]
+mod testutil;
 mod tree;
 
 #[cfg(feature = "gui")]

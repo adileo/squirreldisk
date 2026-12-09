@@ -172,9 +172,7 @@ mod tests {
 
     #[test]
     fn keeps_a_copy() {
-        let dir = std::env::temp_dir().join(format!("sqd-remove-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::dir("remove");
         let (a, b) = (dir.join("a.jpg"), dir.join("b.jpg"));
         std::fs::write(&a, b"same").unwrap();
         std::fs::write(&b, b"same").unwrap();

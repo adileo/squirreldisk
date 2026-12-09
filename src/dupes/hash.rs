@@ -188,8 +188,7 @@ mod tests {
 
     #[test]
     fn small_files_partial_equals_full() {
-        let dir = std::env::temp_dir().join(format!("sqd-hash-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::dir("hash");
         let (no, read) = (AtomicBool::new(false), AtomicU64::new(0));
         let small = dir.join("small");
         std::fs::write(&small, vec![7u8; 5000]).unwrap();

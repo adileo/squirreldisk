@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn the_open_app_answers_scan() {
-        let dir = crate::cli::absolute(&std::env::temp_dir()).join(format!("sqd-ipc-{}", std::process::id()));
+        let dir = crate::cli::absolute(&crate::testutil::dir("ipc"));
         std::fs::create_dir_all(dir.join("big")).unwrap();
         std::fs::write(dir.join("big/a.bin"), vec![1u8; 400_000]).unwrap();
         std::fs::write(dir.join("small.bin"), vec![1u8; 50_000]).unwrap();

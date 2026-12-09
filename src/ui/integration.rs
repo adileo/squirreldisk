@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn linux_folder_menu_on_and_off() {
-        let data = std::env::temp_dir().join(format!("sqd-menu-{}", std::process::id()));
+        let data = crate::testutil::dir("menu");
         let target = Path::new("/opt/My Apps/SquirrelDisk.AppImage");
         set_folder_menu_in(&data, true, target, "Scan with SquirrelDisk", |p| p == "nautilus").unwrap();
         let entry = std::fs::read_to_string(data.join("applications/squirreldisk-folder.desktop")).unwrap();

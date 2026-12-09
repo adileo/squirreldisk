@@ -157,8 +157,7 @@ mod tests {
 
     #[test]
     fn lists_files_with_sizes_and_times() {
-        let dir = std::env::temp_dir().join(format!("sqd-walk-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testutil::dir("walk");
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
         std::fs::create_dir_all(dir.join("Tool.app/Contents")).unwrap();

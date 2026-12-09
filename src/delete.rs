@@ -526,8 +526,7 @@ mod tests {
     use std::fs;
 
     fn fake_dir(tag: &str) -> PathBuf {
-        let base = std::env::temp_dir().join(format!("sqd-test-del-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let base = crate::testutil::dir(&format!("del-{tag}"));
         fs::create_dir_all(base.join("junk/deep")).unwrap();
         fs::write(base.join("junk/a.bin"), vec![0u8; 10_000]).unwrap();
         fs::write(base.join("junk/deep/b.bin"), vec![0u8; 20_000]).unwrap();
@@ -558,9 +557,7 @@ mod tests {
     #[test]
     fn backup_then_delete() {
         let base = fake_dir("bak");
-        let dest = std::env::temp_dir().join(format!("sqd-test-bakdest-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dest);
-        fs::create_dir_all(&dest).unwrap();
+        let dest = crate::testutil::dir("del-bakdest");
         let target = base.join("junk");
         let items = vec![Item { node: 1, path: target.to_string_lossy().into(), size: 30_000 }];
         let p = start(items, Mode::BackupFolder(dest.clone()), Source::Local, base.to_string_lossy().into());
@@ -604,11 +601,41 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A file with other names (hard links) is shared: secure erase must
+    /// remove only this name and leave the data the other names show alone
+    /// (no overwriting, and no truncating either: both reach every name).
+    #[test]
+    fn secure_erase_keeps_hard_linked_data() {
+        let base = crate::testutil::dir("del-hardlink");
+        let (a, b) = (base.join("a.bin"), base.join("b.bin"));
+        let original = b"shared data ".repeat(10_000);
+        fs::write(&a, &original).unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        remove_all_secure(&a, &DeleteProgress::default()).unwrap();
+        assert!(!a.exists(), "the erased name is gone");
+        let after = fs::read(&b).unwrap();
+        if after != original {
+            let how = if after.len() == original.len() { "overwritten" } else { "truncated" };
+            panic!("the other name lost its data: {how} ({} of {} bytes left)", after.len(), original.len());
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The rules are the last line of defence, so this test must not rely
+    /// on them to stay harmless: it used to permanently delete "/" and
+    /// expect a refusal, so a broken guard would have wiped the drive. Now
+    /// the target is this test program, in the build folder, which the
+    /// rules protect as the running app.
     #[test]
     fn refuses_forbidden() {
-        let p = start(vec![Item { node: 1, path: "/".into(), size: 1 }], Mode::Permanent, Source::Local, "/".into());
+        assert!(Rules::current().check("/").is_forbidden());
+        let me = std::env::current_exe().unwrap();
+        let folder = me.parent().unwrap().to_string_lossy().into_owned();
+        let p = start(vec![Item { node: 1, path: me.to_string_lossy().into(), size: 1 }], Mode::Permanent, Source::Local, folder);
         wait(&p);
-        assert_eq!(p.errors.lock().unwrap().len(), 1);
+        let errors = p.errors.lock().unwrap();
+        assert!(errors.len() == 1 && errors[0].contains("refused"), "{errors:?}");
         assert!(p.completed.lock().unwrap().is_empty());
+        assert!(me.exists());
     }
 }

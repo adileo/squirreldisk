@@ -542,7 +542,7 @@ mod tests {
     #[test]
     #[ignore]
     fn rclone_install() {
-        let dir = std::env::temp_dir().join("sqd-rclone-test");
+        let dir = crate::testutil::dir("rclone-install");
         std::env::set_var("SQD_RCLONE_HOME", &dir);
         let t = super::install(eframe::egui::Context::default());
         while t.finished().is_none() {
@@ -550,6 +550,32 @@ mod tests {
         }
         assert_eq!(t.finished(), Some(Ok(())));
         assert!(dir.join(super::exe_name()).is_file());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use crate::testutil;
+    use std::path::Path;
+
+    /// With no rclone anywhere, the app falls back to a bare `rclone`, which
+    /// Windows looks up in the app's own folder first: a planted rclone.exe
+    /// there would run. Runs in its own process because it changes
+    /// environment variables.
+    #[test]
+    fn missing_rclone_is_not_started_by_bare_name() {
+        const NAME: &str = "rclone::windows_tests::missing_rclone_is_not_started_by_bare_name";
+        if !testutil::is_isolated(NAME) {
+            let empty = testutil::dir("rclone-none");
+            testutil::run_isolated(NAME, &[("SQD_NO_SYSTEM_RCLONE", "1".as_ref()), ("SQD_RCLONE_HOME", empty.as_os_str())]);
+            return;
+        }
+        assert!(super::bin().is_none(), "this test needs rclone to be missing");
+        let c = super::command();
+        let p = Path::new(c.get_program());
+        let app_folder = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        assert!(p.is_absolute(), "rclone is started by bare name ({}): Windows looks in the app's folder first", p.display());
+        assert_ne!(p.parent(), Some(app_folder.as_path()), "rclone comes from the app's folder");
     }
 }
 
@@ -571,7 +597,8 @@ mod portable_tests {
         assert_eq!(super::managed_dir(), Some(portable.join("bin")));
         assert_eq!(rclone_config(&super::command()), Some(portable.join("rclone.conf")));
 
-        let custom = std::env::temp_dir().join("sqd-portable-test");
+        // only a name, never created
+        let custom = crate::testutil::build_folder().join("test-files").join("sqd-portable-test");
         std::env::set_var("SQUIRRELDISK_CONFIG_DIR", &custom);
         assert_eq!(crate::settings::config_dir(), Some(custom.clone()));
         assert_eq!(rclone_config(&super::command()), Some(custom.join("rclone.conf")));

@@ -466,8 +466,7 @@ mod tests {
 
     #[test]
     fn scans_fake_tree() {
-        let base = std::env::temp_dir().join(format!("sqd-test-scan-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
+        let base = crate::testutil::dir("scan");
         fs::create_dir_all(base.join("a/b")).unwrap();
         fs::write(base.join("a/big.bin"), vec![1u8; 200_000]).unwrap();
         fs::write(base.join("a/b/small.txt"), b"hello").unwrap();
@@ -487,13 +486,11 @@ mod tests {
     #[test]
     fn counts_apfs_clones_once() {
         use std::os::unix::ffi::OsStrExt;
-        let base = std::env::temp_dir().join(format!("sqd-test-clone-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
+        let base = crate::testutil::dir("clone");
         fs::write(base.join("one.bin"), vec![7u8; 1 << 20]).unwrap();
         let c = |p: PathBuf| std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
         let (from, to) = (c(base.join("one.bin")), c(base.join("two.bin")));
-        // not every file system can clone (the temp folder is APFS on a stock Mac)
+        // not every file system can clone (the build folder is APFS on a stock Mac)
         if unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) } == 0 {
             let t = scan_blocking(&base, ScanLimits::default(), Arc::new(Progress::default()));
             assert_eq!(t.get(t.root).files, 2);

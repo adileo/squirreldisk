@@ -1045,8 +1045,7 @@ mod tests {
 
     #[test]
     fn finds_duplicates_across_places() {
-        let dir = std::env::temp_dir().join(format!("sqd-dupes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testutil::dir("dupes");
         for d in ["a/sub", "b", "c"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }

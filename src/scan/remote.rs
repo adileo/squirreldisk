@@ -495,6 +495,16 @@ mod tests {
         assert_eq!(unescape(&escape("a\tb\\c\nd")), "a\tb\\c\nd");
     }
 
+    /// What remote scans, deletes and the duplicate finder really run: a bare
+    /// `ssh` is looked up by Windows in the app's own folder first.
+    #[cfg(windows)]
+    #[test]
+    fn ssh_is_not_started_by_bare_name() {
+        let c = ssh_command("sqd-test.invalid");
+        let p = std::path::Path::new(c.get_program());
+        assert!(p.is_absolute(), "ssh is started by bare name ({}): Windows looks in the app's folder first", p.display());
+    }
+
     #[test]
     fn agent_protocol_roundtrip() {
         let mut t = Tree::new("/", "/", Source::Ssh { host: "h".into() });

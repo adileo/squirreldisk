@@ -224,4 +224,99 @@ mod tests {
         assert_eq!(r.check("C:\\Users\\Me\\Videos\\x.mp4"), Verdict::Ok);
         assert_eq!(r.check("D:\\stuff"), Verdict::Ok);
     }
+
+    /// `\\?\C:\…` is the same place as `C:\…` (Windows adds it to long
+    /// paths, and `canonicalize` always does).
+    #[test]
+    fn windows_long_path_prefix_is_still_protected() {
+        let r = Rules::for_os(Os::Windows, Some("C:\\Users\\Me"));
+        assert!(r.check(r"\\?\C:\").is_forbidden());
+        assert!(r.check(r"\\?\C:\Windows\System32").is_forbidden());
+        assert!(r.check(r"\\?\C:\Users\Me").is_forbidden());
+        assert!(matches!(r.check(r"\\?\C:\Program Files\Foo"), Verdict::Caution(_)));
+        assert_eq!(r.check(r"\\?\D:\stuff"), Verdict::Ok);
+    }
+
+    /// The recycle bin, restore points and the page file can be on any
+    /// drive, not only C:.
+    #[test]
+    fn windows_system_entries_on_any_drive() {
+        let r = Rules::for_os(Os::Windows, Some("C:\\Users\\Me"));
+        for p in [r"E:\$Recycle.Bin", r"E:\$Recycle.Bin\S-1-5-21\x", r"E:\System Volume Information", r"E:\pagefile.sys", r"E:\swapfile.sys", r"E:\hiberfil.sys"] {
+            assert!(r.check(p).is_forbidden(), "{p}");
+        }
+        // only at the root of a drive
+        assert_eq!(r.check(r"E:\stuff\pagefile.sys"), Verdict::Ok);
+    }
+
+    /// Windows installed on another drive. The rules must come from where
+    /// this Windows really is (its environment), not a fixed C:. Runs in
+    /// its own process because it changes environment variables; only asks
+    /// the rules, never deletes anything. Q: is a made-up drive, so not
+    /// even a real disk is looked at.
+    #[cfg(windows)]
+    #[test]
+    fn windows_on_another_drive_is_protected() {
+        const NAME: &str = "safety::tests::windows_on_another_drive_is_protected";
+        if !crate::testutil::is_isolated(NAME) {
+            let env: [(&str, &std::ffi::OsStr); 8] = [
+                ("SystemRoot", r"Q:\Windows".as_ref()),
+                ("windir", r"Q:\Windows".as_ref()),
+                ("SystemDrive", "Q:".as_ref()),
+                ("ProgramFiles", r"Q:\Program Files".as_ref()),
+                ("ProgramW6432", r"Q:\Program Files".as_ref()),
+                ("ProgramFiles(x86)", r"Q:\Program Files (x86)".as_ref()),
+                ("ProgramData", r"Q:\ProgramData".as_ref()),
+                ("ALLUSERSPROFILE", r"Q:\ProgramData".as_ref()),
+            ];
+            crate::testutil::run_isolated(NAME, &env);
+            return;
+        }
+        let r = Rules::current();
+        assert!(r.check(r"Q:\Windows").is_forbidden());
+        assert!(r.check(r"Q:\Windows\System32\drivers").is_forbidden());
+        assert!(r.check(r"Q:\Program Files").is_forbidden());
+        assert!(r.check(r"Q:\Program Files (x86)").is_forbidden());
+        assert!(matches!(r.check(r"Q:\Program Files\Foo"), Verdict::Caution(_)));
+        assert!(r.check(r"Q:\ProgramData").is_forbidden());
+        assert!(r.check(r"Q:\ProgramData\Microsoft\x").is_forbidden());
+        assert!(r.check(r"Q:\Recovery").is_forbidden());
+        assert!(r.check(r"Q:\Boot").is_forbidden());
+        // the usual places stay protected too
+        assert!(r.check(r"C:\Windows\System32").is_forbidden());
+        assert_eq!(r.check(r"Q:\Games\old"), Verdict::Ok);
+    }
+
+    /// Short (8.3) names such as `C:\PROGRA~1` are other spellings of the
+    /// same folders. Only reads names; skips when the drive has short
+    /// names turned off.
+    #[cfg(windows)]
+    #[test]
+    fn windows_short_names_are_still_protected() {
+        let long = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+        let Some(short) = short_name(&long) else {
+            eprintln!("SKIPPED: {long} has no short name on this machine, so the case can't happen here");
+            return;
+        };
+        let r = Rules::current();
+        assert!(r.check(&short).is_forbidden(), "{short} is {long}");
+        assert!(r.check(&format!(r"{short}\WindowsApps")).is_forbidden(), "{short} is {long}");
+        // a part that doesn't exist (yet) after a short name
+        assert!(matches!(r.check(&format!(r"{short}\sqd-no-such-folder")), Verdict::Caution(_)), "{short} is {long}");
+    }
+
+    /// The short (8.3) name of `path`, if it has one.
+    #[cfg(windows)]
+    fn short_name(path: &str) -> Option<String> {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: a null-terminated input and an output buffer of the size given.
+        let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 || n >= buf.len() {
+            return None;
+        }
+        let short = String::from_utf16_lossy(&buf[..n]);
+        (!short.eq_ignore_ascii_case(path)).then_some(short)
+    }
 }
