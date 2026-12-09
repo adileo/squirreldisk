@@ -1108,7 +1108,7 @@ pub fn os_open(path: &str, reveal: bool) {
     }
     #[cfg(windows)]
     {
-        cmd = std::process::Command::new("explorer");
+        cmd = std::process::Command::new(crate::sys::program("explorer"));
         if reveal {
             cmd.arg(format!("/select,{path}"));
         } else {

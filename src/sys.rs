@@ -5,11 +5,51 @@ use std::path::PathBuf;
 
 /// The program to start for `name` (`explorer`, `cmd`, `ssh` or `scp`).
 ///
-/// For now the bare name, as the app has always started them: the tests
-/// below say why that is wrong on Windows, and fail until it is fixed.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Windows looks up a program started by bare name in the app's own folder
+/// before anywhere else, so a file planted next to a portable app (in
+/// Downloads, say) would run instead of the real one. Hence full paths
+/// there: explorer and cmd from the Windows folder, ssh and scp from the
+/// `PATH` (never from the app's folder), else from Windows' own OpenSSH.
+/// Elsewhere a bare name is only looked up on the `PATH`, and stays.
 pub fn program(name: &str) -> PathBuf {
-    PathBuf::from(name)
+    #[cfg(windows)]
+    {
+        let root = windows_dir();
+        match name {
+            "explorer" => root.join("explorer.exe"),
+            "cmd" => root.join("System32").join("cmd.exe"),
+            _ => {
+                let file = format!("{name}.exe");
+                on_path(&file).unwrap_or_else(|| root.join("System32").join("OpenSSH").join(file))
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(name)
+    }
+}
+
+/// The Windows folder (`C:\Windows`).
+#[cfg(windows)]
+pub fn windows_dir() -> PathBuf {
+    std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+/// `file` in the first folder of the `PATH` that has it, skipping the app's
+/// own folder and entries that depend on the current folder.
+#[cfg(windows)]
+fn on_path(file: &str) -> Option<PathBuf> {
+    let app = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf()));
+    let same = |a: &std::path::Path, b: &std::path::Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+    };
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|d| d.is_absolute() && !app.as_deref().is_some_and(|a| same(a, d)))
+        .map(|d| d.join(file))
+        .find(|f| f.is_file())
 }
 
 #[cfg(all(test, windows))]

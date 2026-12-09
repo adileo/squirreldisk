@@ -388,17 +388,38 @@ fn overwrite_file(path: &Path, len: u64, cancel: &AtomicBool, mut on_pass: impl 
     Ok(())
 }
 
+/// How many names (hard links) the file at `path` has.
+#[cfg(unix)]
+fn link_count(_path: &Path, md: &std::fs::Metadata) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(md.nlink())
+}
+
+/// How many names (hard links) the file at `path` has.
+#[cfg(windows)]
+fn link_count(path: &Path, _md: &std::fs::Metadata) -> std::io::Result<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
+    // only to ask about the file (no read or write access), and the file
+    // itself, not what a link put in its place meanwhile points to
+    let f = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    // SAFETY: a handle that stays open during the call, and a struct of
+    // plain numbers for the answer.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks as u64)
+}
+
 fn shred_file(path: &Path, md: &std::fs::Metadata, p: &DeleteProgress) -> Result<(), String> {
     let alloc = crate::scan::platform::info(md, path).alloc;
-    // A file with other hard links is shared: overwriting it would destroy
-    // the data seen through the other names too, so just unlink it.
-    #[cfg(unix)]
-    let shared = {
-        use std::os::unix::fs::MetadataExt;
-        md.nlink() > 1
-    };
-    #[cfg(not(unix))]
-    let shared = false;
+    // A file with other names (hard links) is shared: overwriting or
+    // truncating it would destroy the data seen through the other names
+    // too, so only this name is removed. Not knowing is a reason to stop,
+    // not to overwrite.
+    let shared = link_count(path, md).map_err(|e| format!("{}: can't tell whether the file has other names: {e}", path.display()))? > 1;
     let mut credited = 0u64;
     if md.len() > 0 && !shared {
         overwrite_file(path, md.len(), &p.cancel, || {
@@ -407,13 +428,15 @@ fn shred_file(path: &Path, md: &std::fs::Metadata, p: &DeleteProgress) -> Result
             credited += step;
         })?;
     }
-    // hide the original name, drop the length, then remove
+    // hide the original name, drop the length (unless shared), then remove
     let mut rng = Xoshiro::from_os();
     let scrambled = path.with_file_name(format!("{:016x}", rng.next()));
     let target = if std::fs::rename(path, &scrambled).is_ok() { scrambled } else { path.to_path_buf() };
-    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&target) {
-        let _ = f.set_len(0);
-        let _ = f.sync_all();
+    if !shared {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&target) {
+            let _ = f.set_len(0);
+            let _ = f.sync_all();
+        }
     }
     std::fs::remove_file(&target).map_err(|e| format!("{}: {e}", path.display()))?;
     p.done_bytes.fetch_add(alloc.saturating_sub(credited), Ordering::Relaxed);
@@ -480,7 +503,7 @@ fn backup_to_folder(source: &Source, path: &str, dest: &Path, p: &DeleteProgress
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let mut c = Command::new("scp");
+            let mut c = Command::new(crate::sys::program("scp"));
             crate::scan::remote::apply_ssh_options(&mut c, host);
             let st = c
                 .args(["-r", "-p", "-q"])

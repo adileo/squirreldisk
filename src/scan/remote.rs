@@ -65,7 +65,7 @@ pub fn apply_ssh_options(c: &mut Command, host: &str) {
 }
 
 pub fn ssh_command(host: &str) -> Command {
-    let mut c = Command::new("ssh");
+    let mut c = Command::new(crate::sys::program("ssh"));
     apply_ssh_options(&mut c, host);
     c.args(["-C", host]);
     c
