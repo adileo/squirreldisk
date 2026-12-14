@@ -1095,6 +1095,40 @@ impl eframe::App for App {
     }
 }
 
+/// Normalises a local Windows path for `explorer.exe`: strips `\\?\`
+/// extended-length prefixes, uses backslashes and drops trailing slashes
+/// (except on drive roots like `C:\`). URLs are returned as-is.
+#[cfg(any(windows, test))]
+fn windows_explorer_path(path: &str) -> String {
+    if path.contains("://") {
+        return path.to_string();
+    }
+    let mut s = path.replace('/', "\\");
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        s = format!(r"\\{unc}");
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    }
+    while s.ends_with('\\') && !(s.len() == 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':') {
+        s.pop();
+    }
+    s
+}
+
+/// Raw argument for `explorer.exe` to reveal a path. `Command::arg` quotes the
+/// whole `/select,<path>` token when the path has spaces (producing
+/// `"/select,C:\..."`), which Explorer rejects by opening Documents instead.
+#[cfg(any(windows, test))]
+fn windows_select_raw_arg(path: &str) -> String {
+    let clean = windows_explorer_path(path).replace('"', "");
+    if clean.ends_with('\\') {
+        // Drive root (e.g. `C:\`): avoid a trailing `\"` escape sequence.
+        format!("/select,{clean}")
+    } else {
+        format!("/select,\"{clean}\"")
+    }
+}
+
 /// Opens a path with the OS default handler, or reveals it in the file manager.
 pub fn os_open(path: &str, reveal: bool) {
     let mut cmd;
@@ -1108,11 +1142,12 @@ pub fn os_open(path: &str, reveal: bool) {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         cmd = std::process::Command::new("explorer");
         if reveal {
-            cmd.arg(format!("/select,{path}"));
+            cmd.raw_arg(windows_select_raw_arg(path));
         } else {
-            cmd.arg(path);
+            cmd.arg(windows_explorer_path(path));
         }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1143,5 +1178,15 @@ mod tests {
                 assert!(shift.abs() < 0.5, "{}: {shift}", l.code);
             }
         }
+    }
+
+    #[test]
+    fn windows_explorer_select_formats_paths() {
+        assert_eq!(windows_select_raw_arg(r"C:\Program Files\My App\file.txt"), r#"/select,"C:\Program Files\My App\file.txt""#);
+        assert_eq!(windows_select_raw_arg(r"\\?\C:\Users\Me\a, b.txt"), r#"/select,"C:\Users\Me\a, b.txt""#);
+        assert_eq!(windows_select_raw_arg(r"\\?\UNC\server\share\dir\"), r#"/select,"\\server\share\dir""#);
+        assert_eq!(windows_select_raw_arg("C:/Users/Me/My Folder/"), r#"/select,"C:\Users\Me\My Folder""#);
+        assert_eq!(windows_select_raw_arg(r"C:\"), r"/select,C:\");
+        assert_eq!(windows_explorer_path("https://squirreldisk.com/sponsors"), "https://squirreldisk.com/sponsors");
     }
 }
