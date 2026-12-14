@@ -1052,22 +1052,33 @@ impl eframe::App for App {
             }
         }
 
-        // repaint policy: animate when something moves, poll slowly while scanning
+        // repaint policy: animate only when something visibly changes
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let scanning = self.sessions.iter().any(|s| s.is_scanning() || s.delete.is_some());
+        let treemap = self.settings.chart_style == "treemap";
+        let modal_fading = self.modal.is_some() && self.modal_opened.elapsed() < Duration::from_millis(200);
+        let menu_fading = self.ctx_menu.as_ref().is_some_and(|m| m.opened.elapsed() < Duration::from_millis(140));
         let animating = self.drag.is_some()
+            || self.bin_bounce > 0.0
             || !self.particles.is_empty()
             || !self.toasts.is_empty()
+            || modal_fading
+            || menu_fading
             || match self.screen {
-                Screen::Session(i) => self.sessions.get(i).is_some_and(|s| if self.settings.chart_style == "treemap" { !s.treemap.settled } else { !s.anim.settled }),
+                Screen::Session(i) => self.sessions.get(i).is_some_and(|s| if treemap { !s.treemap.settled } else { !s.anim.settled }),
                 Screen::Home => false,
                 Screen::Dupes => self.dupes.as_ref().is_some_and(|d| d.is_scanning()),
             };
-        if animating || (self.settings.shader_fx && matches!(self.screen, Screen::Session(_))) {
-            ctx.request_repaint();
-        } else if scanning {
-            ctx.request_repaint_after(Duration::from_millis(80));
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(500));
+        // In shader.rs, u_time only drives the collector hatch (FLAG_COLLECTED).
+        // Keep a 30 fps cadence for that hatch and the active scan spinner, and
+        // drop to idle polling once the chart is still.
+        let slow_fx = match self.screen {
+            Screen::Session(i) => self.sessions.get(i).is_some_and(|s| s.is_scanning() || (self.gl.is_some() && !treemap && !s.collector.is_empty())),
+            _ => false,
+        };
+        match repaint_cadence(minimized, animating, slow_fx, scanning) {
+            None => ctx.request_repaint(),
+            Some(delay) => ctx.request_repaint_after(delay),
         }
     }
 
@@ -1092,6 +1103,22 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         let c = self.theme.bg_bottom;
         [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
+    }
+}
+
+/// Delay until the next repaint (`None` = next frame immediately).
+fn repaint_cadence(minimized: bool, animating: bool, slow_fx: bool, scanning: bool) -> Option<Duration> {
+    if minimized {
+        return Some(Duration::from_millis(if scanning { 80 } else { 500 }));
+    }
+    if animating {
+        None
+    } else if slow_fx {
+        Some(Duration::from_millis(33))
+    } else if scanning {
+        Some(Duration::from_millis(80))
+    } else {
+        Some(Duration::from_millis(500))
     }
 }
 
@@ -1143,5 +1170,16 @@ mod tests {
                 assert!(shift.abs() < 0.5, "{}: {shift}", l.code);
             }
         }
+    }
+
+    #[test]
+    fn repaint_cadence_idles_when_nothing_moves() {
+        assert_eq!(repaint_cadence(false, false, false, false), Some(Duration::from_millis(500)));
+        assert_eq!(repaint_cadence(false, true, false, false), None);
+        assert_eq!(repaint_cadence(false, false, true, false), Some(Duration::from_millis(33)));
+        assert_eq!(repaint_cadence(false, false, false, true), Some(Duration::from_millis(80)));
+        // minimized windows never spin at full frame rate
+        assert_eq!(repaint_cadence(true, true, true, false), Some(Duration::from_millis(500)));
+        assert_eq!(repaint_cadence(true, true, true, true), Some(Duration::from_millis(80)));
     }
 }
