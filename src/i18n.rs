@@ -284,11 +284,22 @@ pub fn system_font(code: &str) -> Option<(Vec<u8>, u32)> {
         other => other,
     };
     let out = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", &format!(":lang={fc_lang}")]).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut lines = text.lines();
-    let file = lines.next()?.trim().to_string();
-    let index = lines.next().and_then(|i| i.trim().parse().ok()).unwrap_or(0);
+    let (file, index) = parse_fc_match(&String::from_utf8_lossy(&out.stdout))?;
     std::fs::read(&file).ok().map(|b| (b, index))
+}
+
+/// Parses `fc-match -f "%{file}\n%{index}"` output. Fontconfig packs the
+/// variable-font named instance in the high 16 bits of `FC_INDEX` and the TTC
+/// face index in the low 16 bits (`0xFFFF`); passing the packed value directly
+/// to `epaint` panics on variable collections such as Fedora's Noto CJK.
+fn parse_fc_match(output: &str) -> Option<(String, u32)> {
+    let mut lines = output.lines();
+    let file = lines.next()?.trim();
+    if file.is_empty() {
+        return None;
+    }
+    let raw: u32 = lines.next().and_then(|i| i.trim().parse().ok()).unwrap_or(0);
+    Some((file.to_string(), raw & 0xFFFF))
 }
 
 #[cfg(test)]
@@ -369,5 +380,18 @@ mod tests {
         assert_eq!(scripts_of("照片（2024）"), Script::Cjk.bit());
         assert_eq!(scripts_of("사진 ภาพ"), Script::Hangul.bit() | Script::Thai.bit());
         assert_eq!(scripts_of("Photos été"), 0);
+    }
+
+    #[test]
+    fn parses_fontconfig_packed_index() {
+        // Variable TTC named instances pack (instance << 16) | face_index
+        assert_eq!(
+            parse_fc_match("/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc\n262146\n"),
+            Some(("/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc".into(), 2))
+        );
+        assert_eq!(parse_fc_match("/usr/share/fonts/NotoSansCJK-VF.ttc\n262145\n"), Some(("/usr/share/fonts/NotoSansCJK-VF.ttc".into(), 1)));
+        assert_eq!(parse_fc_match("/usr/share/fonts/NotoSans.ttf\n0\n"), Some(("/usr/share/fonts/NotoSans.ttf".into(), 0)));
+        assert_eq!(parse_fc_match("/usr/share/fonts/NotoSans.ttf\n"), Some(("/usr/share/fonts/NotoSans.ttf".into(), 0)));
+        assert_eq!(parse_fc_match(""), None);
     }
 }

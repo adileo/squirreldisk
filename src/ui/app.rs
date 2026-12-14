@@ -384,6 +384,19 @@ fn baseline_shift(bytes: &[u8], index: u32) -> f32 {
     }
 }
 
+/// Checks that `bytes` parses as a font at `index`, falling back to face 0 if
+/// `index` is out of range for the collection. Prevents `epaint` from panicking
+/// on a corrupt or unexpected system font.
+fn validated_font_index(bytes: &[u8], index: u32) -> Option<u32> {
+    if skrifa::FontRef::from_index(bytes, index).is_ok() {
+        Some(index)
+    } else if index != 0 && skrifa::FontRef::from_index(bytes, 0).is_ok() {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 /// The system font for `code`'s script. Fonts still installed are reused
 /// rather than read again from disk (installs happen on the UI thread, e.g.
 /// each time a scan meets a new script); the cache holds weak references so
@@ -396,6 +409,7 @@ fn system_font_data(code: &str) -> Option<Arc<FontData>> {
         return Some(fd);
     }
     let (bytes, index) = crate::i18n::system_font(code)?;
+    let index = validated_font_index(&bytes, index)?;
     let shift = baseline_shift(&bytes, index);
     let mut fd = FontData::from_owned(bytes);
     fd.index = index;
@@ -1143,5 +1157,12 @@ mod tests {
                 assert!(shift.abs() < 0.5, "{}: {shift}", l.code);
             }
         }
+    }
+
+    #[test]
+    fn validates_font_collection_index() {
+        assert_eq!(validated_font_index(INTER, 0), Some(0));
+        assert_eq!(validated_font_index(INTER, 262146), Some(0));
+        assert_eq!(validated_font_index(b"not a font", 0), None);
     }
 }
