@@ -38,19 +38,43 @@ impl Os {
 }
 
 /// Normalises a path for comparisons: forward slashes, no trailing slash,
-/// lower-case on Windows.
+/// `.` / `..` segments collapsed, and lower-case + no `\\?\` prefix on Windows.
 fn norm(p: &str, os: Os) -> String {
     let mut s = p.replace('\\', "/");
-    while s.len() > 1 && s.ends_with('/') && !(os == Os::Windows && s.len() == 3) {
-        s.pop();
-    }
     if os == Os::Windows {
         s = s.to_lowercase();
-        if s.len() == 2 && s.ends_with(':') {
-            s.push('/');
+        if let Some(rest) = s.strip_prefix("//?/unc/") {
+            s = format!("//{rest}");
+        } else if let Some(rest) = s.strip_prefix("//?/").or_else(|| s.strip_prefix("//./")) {
+            s = rest.to_string();
         }
     }
-    s
+    let (prefix, rest) = if os == Os::Windows {
+        if let Some(r) = s.strip_prefix("//") {
+            ("//".to_string(), r)
+        } else if s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+            (format!("{}/", &s[..2]), &s[2..])
+        } else {
+            (String::new(), s.as_str())
+        }
+    } else if let Some(r) = s.strip_prefix('/') {
+        ("/".to_string(), r)
+    } else {
+        (String::new(), s.as_str())
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in rest.split('/') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut out = prefix;
+    out.push_str(&parts.join("/"));
+    out
 }
 
 fn is_under(path: &str, base: &str) -> bool {
@@ -131,10 +155,10 @@ impl Rules {
                 if let Some(h) = &h {
                     r.forbidden_exact.push(h.clone());
                     for sub in ["AppData", "AppData/Local", "AppData/Roaming", "AppData/LocalLow", "Documents", "Desktop", "Downloads", "Pictures"] {
-                        r.forbidden_exact.push(format!("{h}/{sub}"));
+                        r.forbidden_exact.push(norm(&format!("{h}/{sub}"), os));
                     }
-                    r.forbidden_trees.push(format!("{h}/ntuser.dat"));
-                    r.caution_trees.push(format!("{h}/AppData"));
+                    r.forbidden_trees.push(norm(&format!("{h}/ntuser.dat"), os));
+                    r.caution_trees.push(norm(&format!("{h}/AppData"), os));
                 }
             }
         }
@@ -211,6 +235,8 @@ mod tests {
         assert_eq!(r.check("/Users/me/projects/node_modules"), Verdict::Ok);
         assert_eq!(r.check("/Users/me/Downloads/big.iso"), Verdict::Ok);
         assert!(r.check("/Users/me/Downloads").is_forbidden());
+        assert!(r.check("/tmp/../etc/passwd").is_forbidden());
+        assert!(r.check("/Users/me/Downloads/..").is_forbidden());
     }
 
     #[test]
@@ -218,9 +244,22 @@ mod tests {
         let r = Rules::for_os(Os::Windows, Some("C:\\Users\\Me"));
         assert!(r.check("C:\\").is_forbidden());
         assert!(r.check("c:\\windows\\system32").is_forbidden());
+        assert!(r.check("\\\\?\\C:\\Windows\\System32").is_forbidden());
+        assert!(r.check("C:\\Temp\\..\\Windows\\System32").is_forbidden());
         assert!(r.check("C:\\Users\\Me").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\Documents").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\Desktop").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\Downloads").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\Pictures").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\AppData").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\AppData\\Local").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\AppData\\Roaming").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\AppData\\LocalLow").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\NTUSER.DAT").is_forbidden());
         assert!(r.check("C:\\pagefile.sys").is_forbidden());
         assert!(matches!(r.check("C:\\Program Files\\Foo"), Verdict::Caution(_)));
+        assert!(matches!(r.check("C:\\Users\\Me\\AppData\\Local\\SomeApp"), Verdict::Caution(_)));
+        assert_eq!(r.check("C:\\Users\\Me\\Downloads\\big.iso"), Verdict::Ok);
         assert_eq!(r.check("C:\\Users\\Me\\Videos\\x.mp4"), Verdict::Ok);
         assert_eq!(r.check("D:\\stuff"), Verdict::Ok);
     }
