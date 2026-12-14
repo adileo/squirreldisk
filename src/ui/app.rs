@@ -405,6 +405,29 @@ fn system_font_data(code: &str) -> Option<Arc<FontData>> {
     Some(fd)
 }
 
+/// Language codes whose system fonts should be installed, in fallback order.
+/// On Windows, Simplified Chinese (Microsoft YaHei) and Japanese (Yu Gothic)
+/// are separate fonts that do not fully cover each other's glyphs (e.g. Yu
+/// Gothic has no glyph for `简`), so whenever CJK is needed we load both with
+/// the active language first.
+fn font_codes<'a>(lang: &'a str, name_scripts: u32, all_scripts: bool, windows: bool) -> Vec<&'a str> {
+    let mut codes: Vec<&str> = vec![lang];
+    let mut seen = vec![crate::i18n::lang(lang).script];
+    for l in crate::i18n::LANGS.iter() {
+        if !(all_scripts || name_scripts & l.script.bit() != 0) {
+            continue;
+        }
+        let windows_cjk_pair = windows && l.script == crate::i18n::Script::Cjk && !codes.contains(&l.code);
+        if !seen.contains(&l.script) || windows_cjk_pair {
+            if !seen.contains(&l.script) {
+                seen.push(l.script);
+            }
+            codes.push(l.code);
+        }
+    }
+    codes
+}
+
 /// Installs the bundled fonts plus, for non-Latin languages, a system font
 /// that covers the script (loaded at runtime to keep the app small). The
 /// scripts used by file names get a font too, whatever the UI language.
@@ -413,16 +436,7 @@ pub fn install_fonts(ctx: &egui::Context, lang: &str, all_scripts: bool) {
     // The current language's script first, then the ones file names use;
     // with `all_scripts` (language picker open) one font per script so every
     // native name renders.
-    let name_scripts = crate::i18n::name_scripts();
-    let mut codes: Vec<&str> = vec![lang];
-    let mut seen = vec![crate::i18n::lang(lang).script];
-    for l in crate::i18n::LANGS.iter() {
-        let windows_ja = all_scripts && cfg!(windows) && l.code == "ja";
-        if (all_scripts || name_scripts & l.script.bit() != 0) && (!seen.contains(&l.script) || windows_ja) {
-            seen.push(l.script);
-            codes.push(l.code);
-        }
-    }
+    let codes = font_codes(lang, crate::i18n::name_scripts(), all_scripts, cfg!(windows));
     let mut script_names: Vec<String> = Vec::new();
     for (k, code) in codes.iter().enumerate() {
         if let Some(fd) = system_font_data(code) {
@@ -1142,6 +1156,45 @@ mod tests {
                 let shift = baseline_shift(&bytes, index);
                 assert!(shift.abs() < 0.5, "{}: {shift}", l.code);
             }
+        }
+    }
+
+    #[test]
+    fn windows_loads_both_cjk_fonts_when_needed() {
+        use crate::i18n::Script;
+        let picker_ja = font_codes("ja", 0, true, true);
+        assert_eq!(picker_ja[0], "ja");
+        assert!(picker_ja.contains(&"zh"), "{picker_ja:?}");
+        assert_eq!(picker_ja.iter().filter(|&&c| c == "ja").count(), 1);
+
+        let names_ja = font_codes("ja", Script::Cjk.bit(), false, true);
+        assert_eq!(names_ja, vec!["ja", "zh"]);
+
+        let picker_zh = font_codes("zh", 0, true, true);
+        assert_eq!(picker_zh[0], "zh");
+        assert!(picker_zh.contains(&"ja"), "{picker_zh:?}");
+
+        // Idle Japanese UI without CJK file names or open picker keeps only ja
+        assert_eq!(font_codes("ja", 0, false, true), vec!["ja"]);
+        // Non-Windows platforms stay at one font per script
+        assert!(!font_codes("ja", 0, true, false).contains(&"zh"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_japanese_picker_covers_simplified_chinese_glyphs() {
+        use skrifa::MetadataProvider;
+        let fonts: Vec<(Vec<u8>, u32)> = font_codes("ja", 0, true, true)
+            .into_iter()
+            .filter_map(crate::i18n::system_font)
+            .collect();
+        let has_glyph = |ch: char| {
+            fonts.iter().any(|(bytes, index)| {
+                skrifa::FontRef::from_index(bytes, *index).ok().is_some_and(|f| f.charmap().map(ch).is_some())
+            })
+        };
+        for ch in "简体中文日本語".chars() {
+            assert!(has_glyph(ch), "missing glyph for '{ch}' in Japanese picker font stack");
         }
     }
 }
