@@ -83,6 +83,10 @@ fn script(name: &str) -> Vec<Step> {
             s.extend(click());
             s.extend([Wait(1.6), GoUp, Wait(1.2), GoUp, Wait(1.6)]);
         }
+        // The full path of an item after the pointer rests on it (layout checks)
+        "tooltip" => {
+            s.extend([Scan("/"), WaitScan, Wait(0.8), Record(true), Move(Aim::Node("Users/alex/Movies/Final Cut Library.fcpbundle"), 0.8), Wait(1.4)]);
+        }
         // Home after a finished scan (for layout checks)
         "home-scanned" => {
             s.extend([Scan("/"), WaitScan, Home, Wait(0.8)]);

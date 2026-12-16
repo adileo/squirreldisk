@@ -346,6 +346,8 @@ pub const FLAG_DRAGGED: f32 = 2.0;
 pub const FLAG_CENTER: f32 = 4.0;
 pub const FLAG_AGGREGATE: f32 = 8.0;
 pub const FLAG_SCANNING: f32 = 16.0;
+/// Can be cleaned (see [`crate::cleanup`]): drawn with stripes.
+pub const FLAG_JUNK: f32 = 32.0;
 
 pub struct SegStyle {
     pub flags: f32,

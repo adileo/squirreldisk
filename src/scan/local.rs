@@ -459,6 +459,44 @@ pub fn refresh_dir(tree: &SharedTree, dir: u32) {
     let _ = NONE;
 }
 
+/// Scans a directory again from scratch, sub-directories included, and swaps
+/// its content in the tree. The node keeps its id, so views on it stay put.
+/// `progress` is marked done at the end; if it was cancelled, the tree is left as it was.
+pub fn rescan_dir(tree: &SharedTree, dir: u32, progress: Arc<Progress>) {
+    swap_in_rescan(tree, dir, &progress);
+    progress.done.store(true, Ordering::Relaxed);
+}
+
+fn swap_in_rescan(tree: &SharedTree, dir: u32, progress: &Arc<Progress>) {
+    let path = {
+        let t = tree.read().unwrap();
+        if !t.is_alive(dir) || t.get(dir).kind != Kind::Dir {
+            return;
+        }
+        t.path_buf(dir)
+    };
+    if !path.exists() {
+        tree.write().unwrap().remove(dir);
+        return;
+    }
+    let sub = scan_blocking(&path, ScanLimits::default(), progress.clone());
+    if progress.cancelled() {
+        return;
+    }
+    let mut t = tree.write().unwrap();
+    if !t.is_alive(dir) {
+        return;
+    }
+    let children: Vec<u32> = t.children(dir).filter(|c| t.get(*c).kind != Kind::Hidden).collect();
+    for c in children {
+        t.remove(c);
+    }
+    for c in sub.children(sub.root) {
+        t.graft_node(dir, &sub, c, &sub.get(c).name);
+    }
+    t.get_mut(dir).flags = sub.get(sub.root).flags;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,6 +520,37 @@ mod tests {
         assert!(t.find_child(a, "loop").is_none());
         fs::remove_dir_all(&base).unwrap();
     }
+    #[test]
+    fn rescans_one_folder_in_place() {
+        let base = std::env::temp_dir().join(format!("sqd-test-rescan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("a/b")).unwrap();
+        fs::write(base.join("a/b/one.bin"), vec![1u8; 200_000]).unwrap();
+        fs::write(base.join("other.bin"), vec![1u8; 200_000]).unwrap();
+        let tree: SharedTree = Arc::new(RwLock::new(scan_blocking(&base, ScanLimits::default(), Arc::new(Progress::default()))));
+        let (a, before) = {
+            let t = tree.read().unwrap();
+            let (a, ok) = t.find_path(&base.join("a").to_string_lossy());
+            assert!(ok);
+            (a, t.get(t.root).size)
+        };
+        fs::write(base.join("a/b/two.bin"), vec![2u8; 300_000]).unwrap();
+        fs::create_dir_all(base.join("a/c")).unwrap();
+        let progress = Arc::new(Progress::default());
+        rescan_dir(&tree, a, progress.clone());
+        assert!(progress.is_done());
+        let t = tree.read().unwrap();
+        assert!(t.is_alive(a));
+        let b = t.find_child(a, "b").unwrap();
+        assert!(t.find_child(b, "two.bin").is_some());
+        assert!(t.find_child(a, "c").is_some());
+        assert_eq!(t.get(a).files, 2);
+        assert!(t.get(t.root).size >= before + 300_000);
+        assert_eq!(t.get(t.root).files, 3);
+        drop(t);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     /// APFS clones share their blocks: two of them use the space of one.
     #[cfg(target_os = "macos")]
     #[test]

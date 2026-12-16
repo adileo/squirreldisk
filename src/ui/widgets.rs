@@ -97,6 +97,22 @@ pub enum BtnStyle {
     Subtle,
 }
 
+/// A drop-down field: the current choice on the left, a chevron on the right
+/// that turns up while its list is `open`.
+pub fn select(ui: &mut Ui, rect: Rect, id: Id, label: &str, open: bool, theme: &Theme) -> Response {
+    let resp = button_ex(ui, rect, id, "", None, BtnStyle::Subtle, theme, true);
+    let turn = ui.ctx().animate_bool_with_time(id.with("open"), open, 0.12);
+    let p = ui.painter();
+    let fid = bold(13.0);
+    let text = truncate(p, label, &fid, rect.width() - 12.0 - 34.0);
+    p.text(Pos2::new(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, text, fid, theme.text);
+    // chevron: points down closed, up open
+    let c = Pos2::new(rect.right() - 17.0, rect.center().y);
+    let (dx, dy) = (4.5, 2.5 * (1.0 - 2.0 * turn));
+    p.line(vec![c + Vec2::new(-dx, -dy), c + Vec2::new(0.0, dy), c + Vec2::new(dx, -dy)], Stroke::new(1.5, theme.text_dim));
+    resp
+}
+
 pub fn button(ui: &mut Ui, rect: Rect, id: Id, label: &str, icon: Option<Icon>, style: BtnStyle, theme: &Theme) -> Response {
     button_ex(ui, rect, id, label, icon, style, theme, true)
 }
@@ -406,6 +422,60 @@ pub enum Icon {
     Play,
     /// Chevron pointing down.
     Expand,
+    /// A broom: cleaning up.
+    Broom,
+}
+
+/// Hues that keep their meaning in every theme, for the tinted icon tiles.
+pub mod hue {
+    use eframe::egui::Color32;
+    pub const DISK: Color32 = Color32::from_rgb(0x6c, 0xb4, 0xff);
+    pub const REMOVABLE: Color32 = Color32::from_rgb(0xff, 0xb3, 0x47);
+    pub const DUPES: Color32 = Color32::from_rgb(0x2f, 0xd8, 0xc0);
+    pub const CLEAN: Color32 = Color32::from_rgb(0xa6, 0xe2, 0x2e);
+}
+
+/// A tile tinted with `c` (or with the text colour when `None`), a little
+/// stronger on hover; returns the colour to draw its icon with.
+pub fn tint_tile(p: &Painter, r: Rect, radius: f32, c: Option<Color32>, hover: f32, theme: &Theme) -> Color32 {
+    let (base, alpha) = match c {
+        Some(c) => (c, if theme.dark { 0.16 } else { 0.2 }),
+        None => (theme.text, if theme.dark { 0.07 } else { 0.06 }),
+    };
+    p.rect_filled(r, cr(radius), with_alpha(base, alpha + 0.06 * hover));
+    match c {
+        Some(c) if !theme.dark => lerp_color(c, Color32::BLACK, 0.38),
+        Some(c) => c,
+        None => lerp_color(theme.text_dim, theme.text, hover),
+    }
+}
+
+/// Fills the part of the rounded rect `r` (corner `radius`) that lies within
+/// `h` of its bottom edge and between `xa` and `xb`: a strip that hugs the
+/// card's lower corners.
+pub fn bottom_strip(p: &Painter, r: Rect, radius: f32, h: f32, xa: f32, xb: f32, c: Color32) {
+    let (xa, xb) = (xa.max(r.left()), xb.min(r.right()));
+    if xb - xa < 0.5 || c.a() == 0 {
+        return;
+    }
+    // how far the outline is pulled in at height `y`, by the rounded corners
+    let inset = |y: f32| {
+        let dy = y - (r.bottom() - radius);
+        if dy <= 0.0 { 0.0 } else { radius - (radius * radius - dy * dy).max(0.0).sqrt() }
+    };
+    const N: usize = 8;
+    let ys: Vec<f32> = (0..=N).map(|i| r.bottom() - h + h * i as f32 / N as f32).collect();
+    let mut pts = Vec::with_capacity(2 * (N + 1));
+    for &y in &ys {
+        let (l, rr) = (r.left() + inset(y), r.right() - inset(y));
+        pts.push(Pos2::new(xa.max(l).min(rr), y));
+    }
+    for &y in ys.iter().rev() {
+        let (l, rr) = (r.left() + inset(y), r.right() - inset(y));
+        pts.push(Pos2::new(xb.min(rr).max(l), y));
+    }
+    pts.dedup_by(|a, b| (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01);
+    p.add(Shape::convex_polygon(pts, c, Stroke::NONE));
 }
 
 pub fn draw_icon(p: &Painter, icon: Icon, r: Rect, c: Color32) {
@@ -550,6 +620,11 @@ pub fn draw_icon(p: &Painter, icon: Icon, r: Rect, c: Color32) {
             p.line(vec![at(-0.55, -0.25), at(0.0, 0.3), at(0.55, -0.25)], st);
         }
         Icon::Acorn => acorn(p, ctr, s, c, None),
+        Icon::Broom => {
+            p.line_segment([at(0.8, -0.8), at(0.12, -0.12)], st);
+            p.add(Shape::closed_line(vec![at(-0.02, -0.28), at(0.28, 0.02), at(-0.22, 0.85), at(-0.85, 0.22)], st));
+            p.line_segment([at(-0.12, 0.1), at(-0.5, 0.55)], st);
+        }
     }
 }
 

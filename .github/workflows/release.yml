@@ -27,15 +27,21 @@ jobs:
           lipo -create -output squirreldisk-universal \
             target/aarch64-apple-darwin/release/squirreldisk \
             target/x86_64-apple-darwin/release/squirreldisk
-      - name: Bundle and package
+      - name: Bundle, sign and notarize
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          # a tagged release of this repository is never published unsigned
+          REQUIRE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/') && github.repository == 'adileo/squirreldisk' }}
+        # also makes squirreldisk-{aarch64,x86_64}-apple-darwin, which the
+        # in-app updater of versions before 2.7.0 installs: keep publishing them
         run: |
-          scripts/bundle-macos.sh squirreldisk-universal dist
-          codesign --force --deep -s - dist/SquirrelDisk.app
-          python3 -m venv .venv && .venv/bin/pip install --quiet dmgbuild
-          .venv/bin/dmgbuild -s packaging/macos/dmg-settings.py -D app=dist/SquirrelDisk.app SquirrelDisk SquirrelDisk-macOS.dmg
-          # raw binaries used by the in-app updater
-          cp target/aarch64-apple-darwin/release/squirreldisk squirreldisk-aarch64-apple-darwin
-          cp target/x86_64-apple-darwin/release/squirreldisk squirreldisk-x86_64-apple-darwin
+          scripts/release-macos.sh squirreldisk-universal \
+            target/aarch64-apple-darwin/release/squirreldisk \
+            target/x86_64-apple-darwin/release/squirreldisk
       - name: Build agents
         run: |
           cargo build --release --no-default-features --target aarch64-apple-darwin
@@ -52,6 +58,7 @@ jobs:
           body_path: .github/release-notes.md
           files: |
             SquirrelDisk-macOS.dmg
+            SquirrelDisk-macOS-app.zip
             squirreldisk-aarch64-apple-darwin
             squirreldisk-x86_64-apple-darwin
             squirreldisk-agent-aarch64-apple-darwin

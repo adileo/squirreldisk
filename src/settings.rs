@@ -72,6 +72,8 @@ pub struct Settings {
     pub folder_menu: bool,
     /// The `squirreldisk` command was set up (or tried) at first launch.
     pub cli_offered: bool,
+    /// Stripes in the charts over what can be cleaned (see `cleanup`).
+    pub cleanup_stripes: bool,
 }
 
 impl Default for Settings {
@@ -95,6 +97,7 @@ impl Default for Settings {
             sponsor_measurement: true,
             folder_menu: false,
             cli_offered: false,
+            cleanup_stripes: true,
         }
     }
 }

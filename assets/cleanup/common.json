@@ -1,0 +1,50 @@
+{"rules": [
+ {"name": "Hugging Face", "os": "unix", "review": true, "cache": ["~/.cache/huggingface/", "$XDG_CACHE_HOME/huggingface/", "~/.cache/torch/", "~/.cache/whisper/", "~/.ollama/models/"]},
+ {"name": "Hugging Face", "os": "windows", "review": true, "cache": ["~/.cache/huggingface/", "~/.cache/torch/", "~/.cache/whisper/", "~/.ollama/models/"]},
+ {"name": "macOS", "os": "macos", "cache": ["~/Library/Caches/*", "~/Library/Containers/*/Data/Library/Caches/*", "~/Library/Group Containers/*/Library/Caches/*"], "logs": ["~/Library/Logs/*", "~/Library/Containers/*/Data/Library/Logs/*"], "crash": ["~/Library/Logs/DiagnosticReports/*", "/Library/Logs/DiagnosticReports/*"]},
+ {"name": "Chromium / Electron", "os": "macos", "cache": [
+  "~/Library/Application Support/*/Cache/", "~/Library/Application Support/*/Code Cache/", "~/Library/Application Support/*/GPUCache/",
+  "~/Library/Application Support/*/CachedData/", "~/Library/Application Support/*/Service Worker/CacheStorage/",
+  "~/Library/Application Support/*/*/Cache/", "~/Library/Application Support/*/*/Code Cache/", "~/Library/Application Support/*/*/GPUCache/",
+  "~/Library/Application Support/*/*/Service Worker/CacheStorage/", "~/Library/Application Support/Code/CachedExtensionVSIXs/"]},
+ {"name": "Mail", "os": "macos", "cache": ["~/Library/Containers/com.apple.mail/Data/Library/Mail Downloads/*"]},
+ {"name": "Xcode", "os": "macos", "cache": ["~/Library/Developer/Xcode/DerivedData/*", "~/Library/Developer/Xcode/iOS DeviceSupport/*", "~/Library/Developer/Xcode/watchOS DeviceSupport/*", "~/Library/Developer/Xcode/tvOS DeviceSupport/*", "~/Library/Developer/CoreSimulator/Caches/*", "~/Library/Developer/Xcode/Products/*"]},
+ {"name": "Xcode", "os": "macos", "review": true, "build": ["~/Library/Developer/Xcode/Archives/*"]},
+ {"name": "CocoaPods", "os": "macos", "cache": ["~/.cocoapods/repos/*"]},
+ {"name": "macOS", "os": "macos", "review": true, "trash": ["~/.Trash/*"]},
+ {"name": "~/.cache", "os": "macos", "cache": ["~/.cache/*"]},
+
+ {"name": "Linux", "os": "linux", "cache": ["$XDG_CACHE_HOME/*", "~/.thumbnails/*"], "logs": ["f:/var/log/**/*.gz", "f:/var/log/**/*.[0-9]", "f:/var/log/**/*.old"], "crash": ["/var/crash/*"]},
+ {"name": "Flatpak", "os": "linux", "cache": ["~/.var/app/*/cache/*"]},
+ {"name": "Chromium / Electron", "os": "linux", "cache": [
+  "$XDG_CONFIG_HOME/*/Cache/", "$XDG_CONFIG_HOME/*/Code Cache/", "$XDG_CONFIG_HOME/*/GPUCache/", "$XDG_CONFIG_HOME/*/CachedData/",
+  "$XDG_CONFIG_HOME/*/Service Worker/CacheStorage/", "$XDG_CONFIG_HOME/*/*/Cache/", "$XDG_CONFIG_HOME/*/*/Code Cache/", "$XDG_CONFIG_HOME/*/*/GPUCache/"]},
+ {"name": "apt / dnf / pacman", "os": "linux", "cache": ["f:/var/cache/apt/archives/*.deb", "/var/cache/dnf/*", "f:/var/cache/pacman/pkg/*"]},
+ {"name": "Linux", "os": "linux", "review": true, "trash": ["$XDG_DATA_HOME/Trash/files/*", "$XDG_DATA_HOME/Trash/info/*"]},
+
+ {"name": "Windows", "os": "windows", "temp": ["%LocalAppData%/Temp/*"], "cache": ["%LocalAppData%/Microsoft/Windows/INetCache/*"], "crash": ["%LocalAppData%/CrashDumps/*", "%LocalAppData%/Microsoft/Windows/WER/*"]},
+ {"name": "DirectX / NVIDIA / AMD", "os": "windows", "cache": ["%LocalAppData%/D3DSCache/*", "%LocalAppData%/NVIDIA/DXCache/*", "%LocalAppData%/NVIDIA/GLCache/*", "%LocalAppData%/AMD/DxCache/*", "%LocalAppData%/AMD/GLCache/*"]},
+ {"name": "Chromium / Electron", "os": "windows", "cache": [
+  "%AppData%/*/Cache/", "%AppData%/*/Code Cache/", "%AppData%/*/GPUCache/", "%AppData%/*/CachedData/", "%AppData%/*/Service Worker/CacheStorage/",
+  "%LocalAppData%/*/User Data/*/Cache/", "%LocalAppData%/*/User Data/*/Code Cache/", "%LocalAppData%/*/User Data/*/GPUCache/",
+  "%LocalAppData%/*/*/User Data/*/Cache/", "%LocalAppData%/*/*/User Data/*/Code Cache/", "%LocalAppData%/*/*/User Data/*/GPUCache/"]},
+ {"name": "npm", "os": "windows", "cache": ["%LocalAppData%/npm-cache/_cacache/", "%AppData%/npm-cache/_cacache/"]},
+ {"name": "pip", "os": "windows", "cache": ["%LocalAppData%/pip/Cache/*"]},
+ {"name": "Yarn", "os": "windows", "cache": ["%LocalAppData%/Yarn/Cache/*"]},
+
+ {"name": "npm", "os": "unix", "cache": ["~/.npm/_cacache/"]},
+ {"name": "Cargo", "cache": ["~/.cargo/registry/cache/*", "~/.cargo/registry/src/*"]},
+ {"name": "Gradle", "cache": ["~/.gradle/caches/*", "~/.gradle/wrapper/dists/*"]},
+ {"name": "Go", "cache": ["~/go/pkg/mod/cache/*"]},
+ {"name": "Bun", "cache": ["~/.bun/install/cache/*"]},
+ {"name": "Yarn", "cache": ["~/.yarn/berry/cache/*"]},
+ {"name": "Conda", "cache": ["~/.conda/pkgs/*", "~/anaconda3/pkgs/*", "~/miniconda3/pkgs/*"]},
+ {"name": "Maven", "review": true, "cache": ["~/.m2/repository/*"]},
+ {"name": "Python", "cache": ["~/**/__pycache__/"], "except": ["~/.*/", "~/Library/", "~/AppData/", "~/**/*.app/"]},
+ {"name": "npm", "review": true, "build": ["~/**/node_modules/"], "beside": "package.json", "except": ["~/.*/", "~/Library/", "~/AppData/", "~/Applications/", "~/**/*.app/", "~/**/node_modules/*/"]},
+ {"name": "Cargo", "review": true, "build": ["~/**/target/"], "beside": "Cargo.toml", "except": ["~/.*/", "~/Library/", "~/AppData/", "~/**/*.app/"]},
+ {"name": "Python", "review": true, "build": ["~/**/.venv/", "~/**/venv/"], "contains": "pyvenv.cfg", "except": ["~/.*/", "~/Library/", "~/AppData/", "~/**/*.app/"]},
+ {"name": "Next.js", "cache": ["~/**/.next/"], "beside": "package.json", "except": ["~/.*/", "~/Library/", "~/AppData/", "~/**/*.app/"]},
+ {"name": "Gradle", "cache": ["~/**/.gradle/"], "beside": "settings.gradle*", "except": ["~/.*/", "~/Library/", "~/AppData/"]},
+ {"name": "CocoaPods", "os": "macos", "review": true, "build": ["~/**/Pods/"], "beside": "Podfile", "except": ["~/.*/", "~/Library/", "~/**/*.app/"]}
+]}

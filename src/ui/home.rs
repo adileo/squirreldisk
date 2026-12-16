@@ -1,7 +1,7 @@
 //! Home screen: disks, recent scans and other sources.
 
 use super::app::{App, Modal, RcloneState, Screen, Target};
-use super::theme::{lerp_color, lighten, with_alpha};
+use super::theme::{lerp_color, with_alpha};
 use super::widgets::{self, bold, cr, font, BtnStyle, Icon};
 use crate::i18n::{tr, tr_status, trf};
 use crate::tree::fmt_size;
@@ -90,10 +90,8 @@ impl App {
             }
         }
 
-        // --- add a place
+        // --- add a place: just under the disks (or recent scans), no heading
         y += 8.0;
-        section_label(ui, Pos2::new(x0, y), tr("SCAN SOMETHING ELSE"), &theme);
-        y += 22.0;
         let gap = 14.0;
         let cw = (w - gap * 2.0) / 3.0;
         let rclone_state = self.rclone.lock().unwrap().clone();
@@ -109,7 +107,7 @@ impl App {
             (Icon::Cloud, tr("Cloud storage"), rclone_sub, 2),
         ];
         for (k, (icon, title, sub, action)) in cards.into_iter().enumerate() {
-            let rect = Rect::from_min_size(Pos2::new(x0 + k as f32 * (cw + gap), y), Vec2::new(cw, 104.0));
+            let rect = Rect::from_min_size(Pos2::new(x0 + k as f32 * (cw + gap), y), Vec2::new(cw, 60.0));
             if source_card(ui, rect, Id::new(("src", k)), icon, title, &sub, &theme).clicked() {
                 match action {
                     0 => {
@@ -125,20 +123,34 @@ impl App {
                 }
             }
         }
-        y += 118.0;
+        y += 74.0;
 
         // --- tools
         section_label(ui, Pos2::new(x0, y), tr("TOOLS"), &theme);
         y += 22.0;
         let rect = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 64.0));
-        if tool_card(ui, rect, Id::new("tool-dupes"), Icon::Copies, tr("Find duplicates"), tr("Photos, videos and projects copied in more than one place"), self.dupes.as_ref().map(|d| d.is_scanning()), &theme) {
+        let dupes = self.dupes.as_ref().map(|d| d.is_scanning().then(|| tr("Comparing…").to_string()));
+        if tool_card(ui, rect, Id::new("tool-dupes"), Icon::Copies, widgets::hue::DUPES, tr("Find duplicates"), tr("Photos, videos and projects copied in more than one place"), dupes, &theme) {
             self.open_dupes();
         }
         y += 76.0;
+        let rect = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 64.0));
+        let clean = self.cleanup.as_ref().map(|c| {
+            let s = c.target.as_ref().and_then(|t| self.sessions.iter().find(|s| s.target.same_place(t)))?;
+            let t = s.tree.read().unwrap();
+            let size: u64 = s.junk.found.as_ref()?.hits.iter().filter(|h| t.is_alive(h.node)).map(|h| t.get(h.node).size).sum();
+            Some(trf("{size} can be freed on {place}", &[("size", &fmt_size(size)), ("place", &s.title)]))
+        });
+        if tool_card(ui, rect, Id::new("tool-clean"), Icon::Broom, widgets::hue::CLEAN, tr("Free up space"), tr("Caches, logs and leftovers that apps make again, ready to delete"), clean, &theme) {
+            self.open_cleanup();
+        }
+        y += 76.0;
 
-        let ad_rect = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 52.0));
-        self.sponsor_banner(ui, ad_rect, "home");
-        y += 64.0;
+        if let Some(choice) = self.sponsor() {
+            let ad_rect = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 52.0));
+            self.sponsor_banner(ui, ad_rect, "home", choice);
+            y += 64.0;
+        }
 
         let p = ui.painter();
         let foot = format!("v{} · {}", env!("CARGO_PKG_VERSION"), tr("drop a folder anywhere to scan it · Esc goes back"));
@@ -207,32 +219,55 @@ impl App {
             p.rect_stroke(r, cr(10.0), Stroke::new(1.0, with_alpha(theme.stroke, 0.7)), egui::StrokeKind::Inside);
             // icon tile
             let tile = Rect::from_min_size(r.min + Vec2::new(14.0, 16.0), Vec2::splat(44.0));
-            let tc = if v.is_boot { theme.accent } else if v.removable { theme.warn } else { theme.accent2 };
-            p.rect_filled(tile, cr(8.0), tc);
-            widgets::draw_icon(p, if v.removable { Icon::External } else { Icon::Disk }, tile.shrink(10.0), Color32::WHITE);
-            // texts
-            p.text(Pos2::new(tile.right() + 14.0, r.top() + 26.0), Align2::LEFT_CENTER, &v.name, bold(15.0), theme.text);
-            let kind = if v.is_boot { tr("startup disk") } else if v.removable { tr("removable") } else { tr("volume") };
-            let sub = format!("{} · {} · {} · {}", fmt_size(v.total), kind, v.fs, v.mount);
-            let sub = widgets::truncate(p, &sub, &font(12.0), r.width() - 480.0);
-            p.text(Pos2::new(tile.right() + 14.0, r.top() + 48.0), Align2::LEFT_CENTER, sub, font(12.0), theme.text_dim);
+            let ink = widgets::tint_tile(p, tile, 8.0, Some(if v.removable { widgets::hue::REMOVABLE } else { widgets::hue::DISK }), h, &theme);
+            widgets::draw_icon(p, if v.removable { Icon::External } else { Icon::Disk }, tile.shrink(11.0), ink);
         }
 
-        // right side: bar + button(s)
-        let btn = Rect::from_min_size(Pos2::new(r.right() - 118.0, r.center().y - 16.0), Vec2::new(104.0, 32.0));
-        // leave room for the small refresh / cancel button that sits left of `btn`
-        let bar = Rect::from_min_size(Pos2::new(btn.left() - 48.0 - 190.0, r.center().y - 10.0), Vec2::new(190.0, 8.0));
+        // name and details on the left, the figures beside the button(s), and the
+        // usage as a thin line along the bottom edge of the card
+        let bw = button_w(ui.painter());
+        let btn = Rect::from_min_size(Pos2::new(r.right() - 14.0 - bw, r.center().y - 16.0), Vec2::new(bw, 32.0));
+        // the figures sit right by the button, or by the small refresh / cancel
+        // button that comes left of it once the disk has a scan
+        let gap = if session.is_some() { 44.0 } else { 14.0 };
+        let (col_l, col_r) = (r.left() + 14.0 + 44.0 + 14.0, btn.left() - gap);
         let p = ui.painter().clone();
+        // the usage line along the bottom, inside the card's border and following its corners
+        let edge = r.shrink(1.0);
+        let strip = |from: f32, to: f32, c: Color32| {
+            widgets::bottom_strip(&p, edge, 9.0, 4.0, edge.left() + edge.width() * from, edge.left() + edge.width() * to, c)
+        };
+        strip(0.0, 1.0, with_alpha(theme.bg_bottom, if theme.dark { 0.4 } else { 0.3 }));
+        let neutral = with_alpha(theme.text, if theme.dark { 0.16 } else { 0.18 });
+        let texts = |p: &egui::Painter, room: f32| {
+            let w = (col_r - col_l - room - 20.0).max(60.0);
+            let n = widgets::truncate(p, &v.name, &bold(15.0), w);
+            p.text(Pos2::new(col_l, r.top() + 27.0), Align2::LEFT_CENTER, n, bold(15.0), theme.text);
+            let kind = if v.is_boot { tr("startup disk") } else if v.removable { tr("removable") } else { tr("volume") };
+            let sub = format!("{} · {} · {} · {}", fmt_size(v.total), kind, v.fs, v.mount);
+            let sub = widgets::truncate(p, &sub, &font(12.0), w);
+            p.text(Pos2::new(col_l, r.top() + 48.0), Align2::LEFT_CENTER, sub, font(12.0), theme.text_dim);
+        };
+        let width = |p: &egui::Painter, t: &str, f: egui::FontId| p.layout_no_wrap(t.to_string(), f, Color32::WHITE).size().x;
         match session.map(|s| &self.sessions[s]) {
             Some(s) if s.is_scanning() => {
                 let frac = s.progress.fraction();
-                widgets::progress_bar(&p, bar, frac, &theme, self.time, None);
+                match frac {
+                    Some(f) => strip(0.0, f.clamp(0.0, 1.0), neutral),
+                    None => {
+                        // no total known: a short piece sweeping across
+                        let t = (self.time * 0.6).fract() as f32 * 1.3 - 0.3;
+                        strip(t, t + 0.3, neutral);
+                    }
+                }
+                ui.ctx().request_repaint();
                 let files = s.progress.files.load(Ordering::Relaxed);
                 let txt = match frac {
                     Some(f) => trf("scanning · {percent}% · {files} files", &[("percent", &format!("{:.0}", f * 100.0)), ("files", &crate::tree::fmt_count_compact(files))]),
                     None => trf("scanning · {files} files", &[("files", &crate::tree::fmt_count_compact(files))]),
                 };
-                p.text(Pos2::new(bar.left(), bar.bottom() + 12.0), Align2::LEFT_CENTER, txt, font(11.5), theme.text_dim);
+                p.text(Pos2::new(col_r, r.center().y), Align2::RIGHT_CENTER, &txt, font(12.0), theme.text_dim);
+                texts(&p, width(&p, &txt, font(12.0)));
                 if widgets::button(ui, btn, id.with("view"), tr("Watch"), Some(Icon::Eye), BtnStyle::Subtle, &theme).clicked() {
                     self.screen = Screen::Session(session.unwrap());
                 }
@@ -243,12 +278,20 @@ impl App {
             }
             other => {
                 let used = v.used_frac();
-                let col = if used > 0.9 { theme.danger } else if used > 0.75 { theme.warn } else { theme.ok };
-                widgets::progress_bar(&p, bar, Some(used), &theme, 0.25, Some(col));
-                p.text(Pos2::new(bar.right(), bar.bottom() + 12.0), Align2::RIGHT_CENTER, trf("{size} free", &[("size", &fmt_size(v.available))]), bold(12.0), col);
-                p.text(Pos2::new(bar.left(), bar.bottom() + 12.0), Align2::LEFT_CENTER, trf("{size} used", &[("size", &fmt_size(v.used()))]), font(11.5), theme.text_faint);
+                // the line stays quiet; only the "free" figure warns, when the disk is nearly full
+                let full = used > 0.9;
+                strip(0.0, used.clamp(0.0, 1.0), neutral);
+                let (free, used_t) = (trf("{size} free", &[("size", &fmt_size(v.available))]), trf("{size} used", &[("size", &fmt_size(v.used()))]));
+                let warn = if theme.dark { theme.warn } else { lerp_color(theme.warn, Color32::BLACK, 0.3) };
+                let fr = p.text(Pos2::new(col_r, r.top() + 29.0), Align2::RIGHT_CENTER, &free, bold(13.0), if full { warn } else { theme.text });
+                if full {
+                    let ic = Rect::from_center_size(Pos2::new(fr.left() - 10.0, fr.center().y), Vec2::splat(13.0));
+                    widgets::draw_icon(&p, Icon::Warning, ic, warn);
+                }
+                p.text(Pos2::new(col_r, r.top() + 48.0), Align2::RIGHT_CENTER, &used_t, font(11.5), theme.text_faint);
+                texts(&p, (width(&p, &free, bold(13.0)) + if full { 20.0 } else { 0.0 }).max(width(&p, &used_t, font(11.5))));
                 if other.is_some() {
-                    if widgets::button(ui, btn, id.with("view"), tr("View"), Some(Icon::Eye), BtnStyle::Primary, &theme).clicked() || resp.clicked() {
+                    if widgets::button(ui, btn, id.with("view"), tr("View"), Some(Icon::Eye), BtnStyle::Subtle, &theme).clicked() || resp.clicked() {
                         self.screen = Screen::Session(session.unwrap());
                         self.sfx(crate::sound::Sfx::Blip);
                     }
@@ -258,7 +301,7 @@ impl App {
                     }
                 } else if {
                     self.mark(format!("scan:{}", v.mount), btn);
-                    widgets::button(ui, btn, id.with("scan"), tr("Scan"), Some(Icon::Bolt), BtnStyle::Primary, &theme).clicked() || resp.clicked()
+                    widgets::button(ui, btn, id.with("scan"), tr("Scan"), Some(Icon::Bolt), BtnStyle::Subtle, &theme).clicked() || resp.clicked()
                 } {
                     self.start_session(Target::Volume(v.clone()));
                 }
@@ -298,15 +341,16 @@ impl App {
             let r = rect;
             p.rect_filled(r, cr(10.0), lerp_color(with_alpha(theme.surface, 0.7), theme.surface_hi, h * 0.6));
             let tile = Rect::from_min_size(r.min + Vec2::new(12.0, 12.0), Vec2::splat(40.0));
-            p.rect_filled(tile, cr(8.0), with_alpha(theme.accent, 0.25));
-            widgets::draw_icon(p, icon, tile.shrink(10.0), theme.accent);
+            let ink = widgets::tint_tile(p, tile, 8.0, None, h, &theme);
+            widgets::draw_icon(p, icon, tile.shrink(10.0), ink);
             let t2 = widgets::truncate(p, &title, &bold(14.0), r.width() - 260.0);
             p.text(Pos2::new(tile.right() + 12.0, r.top() + 22.0), Align2::LEFT_CENTER, t2, bold(14.0), theme.text);
             let st = widgets::truncate(p, &status, &font(12.0), r.width() - 260.0);
             p.text(Pos2::new(tile.right() + 12.0, r.top() + 42.0), Align2::LEFT_CENTER, st, font(12.0), theme.text_dim);
         }
-        let btn = Rect::from_min_size(Pos2::new(rect.right() - 118.0, rect.center().y - 16.0), Vec2::new(104.0, 32.0));
-        if widgets::button(ui, btn, id.with("v"), if scanning { tr("Watch") } else { tr("View") }, Some(Icon::Eye), BtnStyle::Primary, &theme).clicked() || resp.clicked() {
+        let bw = button_w(ui.painter());
+        let btn = Rect::from_min_size(Pos2::new(rect.right() - 14.0 - bw, rect.center().y - 16.0), Vec2::new(bw, 32.0));
+        if widgets::button(ui, btn, id.with("v"), if scanning { tr("Watch") } else { tr("View") }, Some(Icon::Eye), BtnStyle::Subtle, &theme).clicked() || resp.clicked() {
             self.screen = Screen::Session(i);
         }
         let x = Rect::from_center_size(Pos2::new(btn.left() - 22.0, btn.center().y), Vec2::splat(28.0));
@@ -316,13 +360,25 @@ impl App {
     }
 }
 
+/// One width for every button on the home screen's cards, wide enough for the
+/// longest of their labels in the current language, so they line up.
+pub(super) fn button_w(p: &egui::Painter) -> f32 {
+    let widest = [tr("Scan"), tr("View"), tr("Watch"), tr("Open")]
+        .iter()
+        .map(|l| p.layout_no_wrap(l.to_string(), bold(13.0), Color32::WHITE).size().x)
+        .fold(0.0, f32::max);
+    // icon 16 + gap 6, and 12 of padding on each side
+    (widest + 22.0 + 24.0 + 2.0).clamp(104.0, 170.0)
+}
+
 pub fn section_label(ui: &Ui, pos: Pos2, text: &str, theme: &super::theme::Theme) {
     ui.painter().text(pos, Align2::LEFT_TOP, text, bold(11.0), theme.text_faint);
 }
 
 /// A wide card that opens a tool; `running` is Some once the tool was opened.
 #[allow(clippy::too_many_arguments)]
-fn tool_card(ui: &mut Ui, rect: Rect, id: Id, icon: Icon, title: &str, sub: &str, running: Option<bool>, theme: &super::theme::Theme) -> bool {
+/// `open`: the tool was opened, with what to say instead of `sub`.
+fn tool_card(ui: &mut Ui, rect: Rect, id: Id, icon: Icon, hue: Color32, title: &str, sub: &str, open: Option<Option<String>>, theme: &super::theme::Theme) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
     let h = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.15);
     {
@@ -331,19 +387,17 @@ fn tool_card(ui: &mut Ui, rect: Rect, id: Id, icon: Icon, title: &str, sub: &str
         p.rect_filled(r, cr(10.0), lerp_color(with_alpha(theme.surface, 0.8), theme.surface_hi, h * 0.6));
         p.rect_stroke(r, cr(10.0), Stroke::new(1.0, lerp_color(with_alpha(theme.stroke, 0.6), theme.accent, h * 0.5)), egui::StrokeKind::Inside);
         let tile = Rect::from_min_size(r.min + Vec2::new(12.0, 12.0), Vec2::splat(40.0));
-        widgets::rounded_hgradient(p, tile, 8.0, theme.accent, theme.accent2);
-        widgets::draw_icon(p, icon, tile.shrink(10.0), Color32::WHITE);
+        let ink = widgets::tint_tile(p, tile, 8.0, Some(hue), h, theme);
+        widgets::draw_icon(p, icon, tile.shrink(10.0), ink);
         p.text(Pos2::new(tile.right() + 12.0, r.top() + 22.0), Align2::LEFT_CENTER, title, bold(14.0), theme.text);
-        let status = match running {
-            Some(true) => tr("Comparing…").to_string(),
-            _ => sub.to_string(),
-        };
+        let status = open.clone().flatten().unwrap_or_else(|| sub.to_string());
         let st = widgets::truncate(p, &status, &font(12.0), r.width() - 200.0);
         p.text(Pos2::new(tile.right() + 12.0, r.top() + 42.0), Align2::LEFT_CENTER, st, font(12.0), theme.text_dim);
     }
-    let btn = Rect::from_min_size(Pos2::new(rect.right() - 118.0, rect.center().y - 16.0), Vec2::new(104.0, 32.0));
-    let label = if running.is_some() { tr("View") } else { tr("Open") };
-    widgets::button(ui, btn, id.with("b"), label, Some(Icon::Copies), BtnStyle::Primary, theme).clicked() || resp.clicked()
+    let bw = button_w(ui.painter());
+    let btn = Rect::from_min_size(Pos2::new(rect.right() - 14.0 - bw, rect.center().y - 16.0), Vec2::new(bw, 32.0));
+    let label = if open.is_some() { tr("View") } else { tr("Open") };
+    widgets::button(ui, btn, id.with("b"), label, Some(icon), BtnStyle::Subtle, theme).clicked() || resp.clicked()
 }
 
 fn source_card(ui: &mut Ui, rect: Rect, id: Id, icon: Icon, title: &str, sub: &str, theme: &super::theme::Theme) -> egui::Response {
@@ -357,11 +411,13 @@ fn source_card(ui: &mut Ui, rect: Rect, id: Id, icon: Icon, title: &str, sub: &s
     
     p.rect_filled(r, cr(10.0), lerp_color(with_alpha(theme.surface, 0.8), theme.surface_hi, h));
     p.rect_stroke(r, cr(10.0), Stroke::new(1.0, lerp_color(with_alpha(theme.stroke, 0.6), theme.accent, h * 0.7)), egui::StrokeKind::Inside);
-    let ic = Pos2::new(r.left() + 30.0, r.top() + 32.0);
-    p.rect_filled(Rect::from_center_size(ic, Vec2::splat(34.0)), cr(8.0), with_alpha(lighten(theme.accent, 0.05), 0.18 + 0.1 * h));
-    widgets::draw_icon(p, icon, Rect::from_center_size(ic, Vec2::splat(20.0)), lerp_color(theme.accent, theme.text, h * 0.5));
-    p.text(Pos2::new(r.left() + 16.0, r.top() + 66.0), Align2::LEFT_CENTER, title, bold(14.0), theme.text);
-    let s = widgets::truncate(p, sub, &font(11.5), r.width() - 28.0);
-    p.text(Pos2::new(r.left() + 16.0, r.top() + 86.0), Align2::LEFT_CENTER, s, font(11.5), theme.text_dim);
+    let ic = Pos2::new(r.left() + 12.0 + 17.0, r.center().y);
+    let ink = widgets::tint_tile(p, Rect::from_center_size(ic, Vec2::splat(34.0)), 8.0, None, h, theme);
+    widgets::draw_icon(p, icon, Rect::from_center_size(ic, Vec2::splat(20.0)), ink);
+    let x = ic.x + 17.0 + 12.0;
+    let t = widgets::truncate(p, title, &bold(14.0), r.right() - x - 12.0);
+    p.text(Pos2::new(x, r.center().y - 9.0), Align2::LEFT_CENTER, t, bold(14.0), theme.text);
+    let s = widgets::truncate(p, sub, &font(11.5), r.right() - x - 12.0);
+    p.text(Pos2::new(x, r.center().y + 10.0), Align2::LEFT_CENTER, s, font(11.5), theme.text_dim);
     resp
 }

@@ -39,3 +39,15 @@ pub fn set_dock_icon(png: &[u8]) {
     let app = NSApplication::sharedApplication(mtm);
     unsafe { app.setApplicationIconImage(Some(&image)) };
 }
+
+/// Whether the app has Full Disk Access. macOS has no API to ask for it or
+/// to check it: reading a file that only Full Disk Access opens is the usual
+/// test, and it never brings up a prompt.
+pub fn has_full_disk_access() -> bool {
+    std::fs::File::open("/Library/Application Support/com.apple.TCC/TCC.db").is_ok()
+}
+
+/// Opens System Settings on Privacy & Security → Full Disk Access.
+pub fn open_full_disk_access_settings() {
+    let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles").spawn();
+}

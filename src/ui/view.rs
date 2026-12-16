@@ -17,6 +17,49 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Room an item of the context menu takes besides its label: the margins,
+/// the icon and the space around it.
+const CTX_LABEL_SPACE: f32 = 6.0 + 34.0 + 14.0 + 6.0;
+
+/// Width of the context menu for labels up to `widest` points, in a window
+/// `window` points wide: at least 230, at most 420 or the window less margins.
+fn ctx_menu_width(widest: f32, window: f32) -> f32 {
+    let max = 420.0f32.min(window - 16.0).max(160.0);
+    (widest.ceil() + CTX_LABEL_SPACE).clamp(230.0f32.min(max), max)
+}
+
+/// `text` cut in the middle to fit `max_w`: its start, "…", its end. The
+/// end gets the larger share, as it holds the file's name.
+pub fn truncate_middle(painter: &egui::Painter, text: &str, font: &egui::FontId, max_w: f32) -> String {
+    let width = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+    if width(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |keep: usize| {
+        let head = keep * 2 / 5;
+        let tail = keep - head;
+        let mut s: String = chars[..head].iter().collect();
+        s.push('…');
+        s.extend(&chars[chars.len() - tail..]);
+        s
+    };
+    // the most characters that still fit
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if width(&cut(mid)) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    cut(lo)
+}
+
+/// Pause before the full-path tooltip shows.
+const TIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+
 pub fn node_label(t: &Tree, id: u32) -> String {
     let n = t.get(id);
     match n.kind {
@@ -75,8 +118,11 @@ impl App {
 
         let body = Rect::from_min_max(Pos2::new(screen.left(), bar.bottom() + 4.0), screen.max);
         let panel_w = (body.width() * 0.36).clamp(300.0, 440.0);
+        let sponsor = self.sponsor();
         let banner = Rect::from_min_max(Pos2::new(body.right() - panel_w - 16.0, body.bottom() - 16.0 - 52.0), Pos2::new(body.right() - 16.0, body.bottom() - 16.0));
-        let panel = Rect::from_min_max(Pos2::new(body.right() - panel_w - 16.0, body.top() + 6.0), Pos2::new(body.right() - 16.0, banner.top() - 10.0));
+        // without a sponsor the panel takes the banner's place
+        let panel_bottom = if sponsor.is_some() { banner.top() - 10.0 } else { body.bottom() - 16.0 };
+        let panel = Rect::from_min_max(Pos2::new(body.right() - panel_w - 16.0, body.top() + 6.0), Pos2::new(body.right() - 16.0, panel_bottom));
         let chart = Rect::from_min_max(Pos2::new(body.left() + 8.0, body.top()), Pos2::new(panel.left() - 8.0, body.bottom() - 76.0));
         let collector = Rect::from_min_size(Pos2::new(body.left() + 20.0, body.bottom() - 70.0), Vec2::new((chart.width() - 24.0).min(460.0), 54.0));
 
@@ -86,7 +132,9 @@ impl App {
             self.chart_ui(ui, chart, panel, si);
         }
         self.panel_ui(ui, panel, si);
-        self.sponsor_banner(ui, banner, "panel");
+        if let Some(choice) = sponsor {
+            self.sponsor_banner(ui, banner, "panel", choice);
+        }
         self.collector_ui(ui, collector, si);
 
         // Linux: follow the view with inotify watches
@@ -192,15 +240,15 @@ impl App {
         if widgets::icon_button(ui, gear, Id::new("settings2"), Icon::Gear, &theme, true).clicked() {
             self.open_modal(Modal::Settings);
         }
-        let scanning = self.sessions[si].is_scanning();
+        let scanning = self.sessions[si].live_progress().is_some();
         let rs = Rect::from_center_size(Pos2::new(gear.left() - 18.0, cy), Vec2::splat(nav));
         // an update is downloaded and waiting: offer the restart here too
         if matches!(self.updater.state(), crate::update::State::Ready(_)) {
             self.update_pill(ui, bar, rs.left() - 10.0);
         }
         if widgets::icon_button(ui, rs, Id::new("rescan"), if scanning { Icon::Close } else { Icon::Refresh }, &theme, true).clicked() {
-            if scanning {
-                self.sessions[si].progress.cancel.store(true, Ordering::Relaxed);
+            if let Some(p) = self.sessions[si].live_progress() {
+                p.cancel.store(true, Ordering::Relaxed);
             } else {
                 let t = self.sessions[si].target.clone();
                 self.start_session(t);
@@ -279,6 +327,8 @@ impl App {
         if hit.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        let tip = hit.as_ref().filter(|a| a.d > 0.5).map(|a| (a.key, a.node, a.kind));
+        self.path_tip(ui.ctx(), si, tip, pointer, &theme);
         if resp.clicked() {
             if let Some(a) = hit.clone() {
                 self.chart_click(si, &a);
@@ -348,6 +398,7 @@ impl App {
         let mut verts = std::mem::take(&mut s.verts);
         let mut idx = std::mem::take(&mut s.idx);
         let scanning = s.is_scanning();
+        let junk = if self.settings.cleanup_stripes { s.junk.found.clone() } else { None };
         sunburst::build_vertices(
             &draw,
             &geo,
@@ -362,6 +413,8 @@ impl App {
                     }
                     if matches!(k, Kind::SmallFiles | Kind::Hidden) {
                         flags += sunburst::FLAG_AGGREGATE;
+                    } else if junk.as_ref().is_some_and(|m| m.hit(&t, a.node).is_some()) {
+                        flags += sunburst::FLAG_JUNK;
                     }
                 } else {
                     flags += sunburst::FLAG_AGGREGATE;
@@ -437,14 +490,15 @@ impl App {
             if let Some(f) = frac {
                 widgets::ring(p, geo.center, r0 + 1.0, 2.0, f, theme.accent, Color32::TRANSPARENT);
             }
-            self.scan_pill(p, chart, si);
+            self.scan_pill(p, chart, pr);
+        } else if let Some(pr) = s.live_progress() {
+            self.scan_pill(p, chart, pr);
         }
     }
 
     /// Floating "Scanning · 42% · 1.2M files · 300 GB" badge at the top of the chart.
-    pub fn scan_pill(&self, p: &egui::Painter, chart: Rect, si: usize) {
+    pub fn scan_pill(&self, p: &egui::Painter, chart: Rect, pr: &crate::scan::Progress) {
         let theme = &self.theme;
-        let pr = &self.sessions[si].progress;
         if pr.is_done() {
             return;
         }
@@ -466,6 +520,78 @@ impl App {
         if let Some((cur, secs)) = pr.stuck(10.0) {
             let c = widgets::truncate(p, &trf("Still reading {path} ({seconds}s)", &[("path", &cur), ("seconds", &format!("{secs:.0}"))]), &font(11.0), chart.width() - 60.0);
             p.text(Pos2::new(chart.center().x, pill.bottom() + 12.0), Align2::CENTER_CENTER, c, font(11.0), theme.warn);
+        }
+    }
+
+    /// The full path of the chart item under the pointer, in a tooltip once
+    /// the pointer has rested on it for [`TIP_DELAY`]. `item` is the hovered
+    /// item's key, node and kind; groups, free and hidden space have none.
+    pub fn path_tip(&mut self, ctx: &egui::Context, si: usize, item: Option<(u64, u32, SegKind)>, pointer: Option<Pos2>, theme: &Theme) {
+        let item = item.filter(|(_, _, k)| matches!(k, SegKind::Node(Kind::Dir | Kind::File | Kind::Mount | Kind::Link)));
+        let (Some((key, node, _)), Some(pos)) = (item, pointer) else {
+            self.path_tip = None;
+            return;
+        };
+        if self.ctx_menu.is_some() || ctx.input(|i| i.pointer.any_down()) {
+            self.path_tip = None;
+            return;
+        }
+        let now = Instant::now();
+        // a new item, or moving before the tooltip shows, starts the wait over
+        let restart = match self.path_tip {
+            Some((k, at, since)) => k != key || (now.duration_since(since) < TIP_DELAY && at.distance(pos) > 4.0),
+            None => true,
+        };
+        if restart {
+            self.path_tip = Some((key, pos, now));
+        }
+        let since = self.path_tip.map_or(now, |t| t.2);
+        let waited = now.duration_since(since);
+        if waited < TIP_DELAY {
+            ctx.request_repaint_after(TIP_DELAY - waited);
+            return;
+        }
+        let (path, junk) = {
+            let s = &self.sessions[si];
+            let t = s.tree.read().unwrap();
+            if !t.is_alive(node) {
+                return;
+            }
+            (t.path(node), s.junk.hit(&t, node).map(|h| super::cleanup::tip_line(&h)))
+        };
+        let screen = ctx.content_rect();
+        let f = font(12.0);
+        let max_w = (screen.width() - 40.0).clamp(120.0, 560.0);
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("path-tip")));
+        let text = truncate_middle(&painter, &path, &f, max_w);
+        let galley = painter.layout_no_wrap(text, f, theme.text);
+        // what can be cleaned says so, on a second line
+        let junk = junk.map(|j| painter.layout_no_wrap(truncate_middle(&painter, &j, &font(11.5), max_w), font(11.5), theme.warn));
+        let mut size = galley.size() + Vec2::new(20.0, 12.0);
+        if let Some(j) = &junk {
+            size.x = size.x.max(j.size().x + 20.0);
+            size.y += j.size().y + 3.0;
+        }
+        // below and right of the pointer, kept on screen
+        let mut at = pos + Vec2::new(14.0, 20.0);
+        if at.x + size.x > screen.right() - 8.0 {
+            at.x = (pos.x - size.x - 6.0).max(screen.left() + 8.0);
+        }
+        if at.y + size.y > screen.bottom() - 8.0 {
+            at.y = pos.y - size.y - 10.0;
+        }
+        let r = Rect::from_min_size(at, size);
+        let fade = ((waited - TIP_DELAY).as_secs_f32() / 0.12).min(1.0);
+        if fade < 1.0 {
+            ctx.request_repaint();
+        }
+        widgets::shadow(&painter, r, 8.0, fade, theme);
+        painter.rect_filled(r, cr(7.0), with_alpha(theme.surface_hi, fade));
+        painter.rect_stroke(r, cr(7.0), Stroke::new(1.0, with_alpha(theme.stroke, fade)), egui::StrokeKind::Inside);
+        let below = r.min.y + 6.0 + galley.size().y + 3.0;
+        painter.galley(r.min + Vec2::new(10.0, 6.0), galley, with_alpha(theme.text, fade));
+        if let Some(j) = junk {
+            painter.galley(Pos2::new(r.min.x + 10.0, below), j, with_alpha(theme.warn, fade));
         }
     }
 
@@ -509,6 +635,35 @@ impl App {
             expand_small(&tree, node);
             flag.store(false, Ordering::Relaxed);
         });
+        self.sfx(Sfx::Blip);
+    }
+
+    /// Scans a folder again (⌘R, or "Rescan" in its context menu). The whole
+    /// place for its top folder or a remote source, just that folder otherwise.
+    pub fn rescan(&mut self, si: usize, node: u32) {
+        let s = &self.sessions[si];
+        if s.is_scanning() || s.is_rescanning() {
+            return;
+        }
+        let (local, root, dir, name, size) = {
+            let t = s.tree.read().unwrap();
+            (t.source.is_local(), t.root, t.is_alive(node) && t.get(node).kind == Kind::Dir, node_label(&t, node), t.get(node).size)
+        };
+        if !local || node == root {
+            let target = s.target.clone();
+            self.start_session(target);
+            return;
+        }
+        if !dir {
+            return;
+        }
+        // its previous size is the best guess of what there is to read
+        let progress = Arc::new(crate::scan::Progress::default());
+        progress.expected.store(size, Ordering::Relaxed);
+        progress.set_status(trf("Rescanning {name}…", &[("name", &name)]));
+        let tree = self.sessions[si].tree.clone();
+        self.sessions[si].rescan = Some(progress.clone());
+        std::thread::spawn(move || crate::scan::local::rescan_dir(&tree, node, progress));
         self.sfx(Sfx::Blip);
     }
 
@@ -838,6 +993,12 @@ impl App {
     }
 
     pub fn open_delete_confirm(&mut self, si: usize) {
+        let nodes = self.sessions[si].collector.clone();
+        self.open_delete_nodes(si, nodes);
+    }
+
+    /// Asks to delete `nodes` of session `si`.
+    pub fn open_delete_nodes(&mut self, si: usize, nodes: Vec<u32>) {
         let s = &self.sessions[si];
         let t = s.tree.read().unwrap();
         let rules = match &t.source {
@@ -845,8 +1006,7 @@ impl App {
             _ => Rules::for_os(Os::Linux, None),
         };
         let is_rclone = matches!(t.source, crate::tree::Source::Rclone { .. });
-        let items: Vec<DeleteItem> = s
-            .collector
+        let items: Vec<DeleteItem> = nodes
             .iter()
             .filter(|n| t.is_alive(**n))
             .map(|n| {
@@ -891,6 +1051,9 @@ impl App {
             }
             items.push((tr("Copy path"), Icon::File, 3));
         }
+        if kind == Kind::Dir && !s.is_scanning() && !s.is_rescanning() {
+            items.push((tr("Rescan"), Icon::Refresh, 5));
+        }
         if !matches!(kind, Kind::Hidden | Kind::Mount) {
             items.push((tr("Collect for deletion"), Icon::Acorn, 4));
         }
@@ -898,12 +1061,16 @@ impl App {
             self.ctx_menu = None;
             return;
         }
-        let w = 230.0;
-        let h = items.len() as f32 * 32.0 + 44.0;
         let screen = ctx.content_rect();
+        // as wide as the longest label (translations run long), within the
+        // usual width and what the window allows; a label longer still is
+        // shortened with an ellipsis
+        let widest = items.iter().map(|(label, ..)| ctx.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font(13.0), Color32::WHITE).size().x)).fold(0.0, f32::max);
+        let w = ctx_menu_width(widest, screen.width());
+        let h = items.len() as f32 * 32.0 + 44.0;
         let mut origin = pos;
-        origin.x = origin.x.min(screen.right() - w - 8.0);
-        origin.y = origin.y.min(screen.bottom() - h - 8.0);
+        origin.x = origin.x.min(screen.right() - w - 8.0).max(screen.left() + 8.0);
+        origin.y = origin.y.min(screen.bottom() - h - 8.0).max(screen.top() + 8.0);
         let appear = (opened.elapsed().as_secs_f32() / 0.12).min(1.0);
         let mut chosen = None;
         let mut rect_out = Rect::NOTHING;
@@ -924,7 +1091,8 @@ impl App {
                 let p = ui.painter();
                 p.rect_filled(rr, cr(8.0), with_alpha(theme.accent, 0.85 * hh));
                 widgets::draw_icon(p, *icon, Rect::from_center_size(Pos2::new(rr.left() + 16.0, rr.center().y), Vec2::splat(14.0)), lerp_color(theme.text_dim, Color32::WHITE, hh));
-                p.text(Pos2::new(rr.left() + 34.0, rr.center().y), Align2::LEFT_CENTER, *label, font(13.0), lerp_color(theme.text, Color32::WHITE, hh));
+                let label = widgets::truncate(p, label, &font(13.0), w - CTX_LABEL_SPACE);
+                p.text(Pos2::new(rr.left() + 34.0, rr.center().y), Align2::LEFT_CENTER, label, font(13.0), lerp_color(theme.text, Color32::WHITE, hh));
                 if resp.clicked() {
                     chosen = Some(*act);
                 }
@@ -949,6 +1117,7 @@ impl App {
                         self.bin_bounce = 1.0;
                     }
                 }
+                5 => self.rescan(si, node),
                 _ => {}
             }
             return;
@@ -984,3 +1153,17 @@ fn cpu_mesh(painter: &egui::Painter, verts: &[f32], idx: &[u32]) {
 
 #[allow(dead_code)]
 fn _unused(_: &Theme) {}
+
+#[cfg(test)]
+mod ctx_menu_tests {
+    use super::ctx_menu_width;
+
+    #[test]
+    fn context_menu_fits_its_labels() {
+        assert_eq!(ctx_menu_width(0.0, 1200.0), 230.0); // short labels: the usual width
+        assert_eq!(ctx_menu_width(216.0, 1200.0), 276.0); // Russian "Show in file manager"
+        assert_eq!(ctx_menu_width(2000.0, 1200.0), 420.0); // capped, then ellipsized
+        assert_eq!(ctx_menu_width(216.0, 250.0), 234.0); // narrow window
+        assert_eq!(ctx_menu_width(216.0, 100.0), 160.0); // tiny window: still usable
+    }
+}

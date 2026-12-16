@@ -37,20 +37,52 @@ impl Os {
     }
 }
 
-/// Normalises a path for comparisons: forward slashes, no trailing slash,
-/// lower-case on Windows.
+/// Normalises a path for comparisons: forward slashes, no `.`, `..`, doubled
+/// or trailing slashes; on Windows lower-case and without the `\\?\` and
+/// `\\.\` prefixes, so every spelling of a place compares equal.
 fn norm(p: &str, os: Os) -> String {
     let mut s = p.replace('\\', "/");
-    while s.len() > 1 && s.ends_with('/') && !(os == Os::Windows && s.len() == 3) {
-        s.pop();
-    }
+    let mut keep = 0; // leading parts `..` can't climb above: a drive, or a UNC server and share
+    let mut verbatim = false;
     if os == Os::Windows {
         s = s.to_lowercase();
-        if s.len() == 2 && s.ends_with(':') {
-            s.push('/');
+        if let Some(rest) = s.strip_prefix("//?/unc/") {
+            s = format!("//{rest}");
+            verbatim = true;
+        } else if let Some(rest) = s.strip_prefix("//?/") {
+            s = rest.to_string();
+            verbatim = true;
+        } else if let Some(rest) = s.strip_prefix("//./") {
+            s = rest.to_string();
+        }
+        keep = if s.starts_with("//") { 2 } else { usize::from(s.as_bytes().get(1) == Some(&b':')) };
+    }
+    let prefix = if keep == 2 { "//" } else if s.starts_with('/') { "/" } else { "" };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in s.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." if parts.len() > keep => {
+                parts.pop();
+            }
+            ".." if prefix.is_empty() && keep == 0 => parts.push(seg), // relative: leave it
+            ".." => {}
+            // Windows drops trailing dots and spaces from names ("C:\\Windows." is
+            // "C:\\Windows"), except in a \\?\ path
+            _ if os == Os::Windows && !verbatim => {
+                let t = seg.trim_end_matches(['.', ' ']);
+                if !t.is_empty() {
+                    parts.push(t);
+                }
+            }
+            _ => parts.push(seg),
         }
     }
-    s
+    let mut out = format!("{prefix}{}", parts.join("/"));
+    if keep == 1 && parts.len() == 1 {
+        out.push('/'); // "c:" is "c:/"
+    }
+    out
 }
 
 fn is_under(path: &str, base: &str) -> bool {
@@ -77,6 +109,8 @@ impl Rules {
         let h = home.map(|h| norm(h, os));
         let mut r = Rules { forbidden_trees: vec![], forbidden_exact: vec![], caution_trees: vec![], os };
         let t = |v: &mut Vec<String>, items: &[&str]| v.extend(items.iter().map(|s| norm(s, os)));
+        // a folder in the home folder, normalised like the paths it is compared with
+        let under = |sub: &str| norm(&format!("{}/{sub}", h.as_deref().unwrap_or_default()), os);
         match os {
             Os::Mac | Os::Linux => {
                 t(
@@ -104,13 +138,13 @@ impl Rules {
                 if let Some(h) = &h {
                     r.forbidden_exact.push(h.clone());
                     for sub in ["Library", "Documents", "Desktop", "Pictures", "Music", "Movies", "Downloads", ".config", ".local", "Applications"] {
-                        r.forbidden_exact.push(format!("{h}/{sub}"));
+                        r.forbidden_exact.push(under(sub));
                     }
                     for sub in [".ssh", ".gnupg", "Library/Keychains", ".password-store", "Library/Mobile Documents"] {
-                        r.forbidden_trees.push(format!("{h}/{sub}"));
+                        r.forbidden_trees.push(under(sub));
                     }
                     for sub in ["Library", ".config", ".local/share"] {
-                        r.caution_trees.push(format!("{h}/{sub}"));
+                        r.caution_trees.push(under(sub));
                     }
                 }
             }
@@ -131,10 +165,10 @@ impl Rules {
                 if let Some(h) = &h {
                     r.forbidden_exact.push(h.clone());
                     for sub in ["AppData", "AppData/Local", "AppData/Roaming", "AppData/LocalLow", "Documents", "Desktop", "Downloads", "Pictures"] {
-                        r.forbidden_exact.push(format!("{h}/{sub}"));
+                        r.forbidden_exact.push(under(sub));
                     }
-                    r.forbidden_trees.push(format!("{h}/ntuser.dat"));
-                    r.caution_trees.push(format!("{h}/AppData"));
+                    r.forbidden_trees.push(under("NTUSER.DAT"));
+                    r.caution_trees.push(under("AppData"));
                 }
             }
         }
@@ -144,11 +178,40 @@ impl Rules {
     pub fn current() -> Rules {
         let home = crate::settings::home_dir().map(|h| h.to_string_lossy().into_owned());
         let mut r = Rules::for_os(Os::current(), home.as_deref());
+        if r.os == Os::Windows {
+            r.add_windows_folders(|k| std::env::var(k).ok());
+        }
         // Never delete ourselves.
         if let Ok(exe) = std::env::current_exe() {
             r.forbidden_trees.push(norm(&exe.to_string_lossy(), r.os));
         }
         r
+    }
+
+    /// Protects Windows' own folders where they really are (the system may not
+    /// be on C:), as given by the environment variables read by `var`.
+    fn add_windows_folders(&mut self, var: impl Fn(&str) -> Option<String>) {
+        let os = self.os;
+        let get = |k: &str| var(k).filter(|v| v.len() > 3).map(|v| norm(&v, os));
+        if let Some(w) = get("SystemRoot") {
+            self.forbidden_trees.push(w);
+        }
+        for k in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"] {
+            if let Some(f) = get(k) {
+                self.forbidden_exact.push(f.clone());
+                self.caution_trees.push(f);
+            }
+        }
+        if let Some(d) = var("SystemDrive").map(|v| norm(&v, os)).filter(|d| d.len() == 3 && d != "c:/") {
+            for f in ["Users", "Users/Public", "Recovery", "Boot", "System Volume Information", "$Recycle.Bin", "pagefile.sys", "hiberfil.sys", "swapfile.sys", "bootmgr"] {
+                let p = norm(&format!("{d}{f}"), os);
+                if f.starts_with("Users") {
+                    self.forbidden_exact.push(p);
+                } else {
+                    self.forbidden_trees.push(p);
+                }
+            }
+        }
     }
 
     pub fn check(&self, path: &str) -> Verdict {
@@ -223,5 +286,63 @@ mod tests {
         assert!(matches!(r.check("C:\\Program Files\\Foo"), Verdict::Caution(_)));
         assert_eq!(r.check("C:\\Users\\Me\\Videos\\x.mp4"), Verdict::Ok);
         assert_eq!(r.check("D:\\stuff"), Verdict::Ok);
+        // folders in the home folder, whatever the case
+        for p in ["C:\\Users\\Me\\Documents", "c:\\users\\me\\DESKTOP\\", "C:\\Users\\Me\\AppData\\Local", "C:\\Users\\Me\\NTUSER.DAT"] {
+            assert!(r.check(p).is_forbidden(), "{p}");
+        }
+        assert!(matches!(r.check("C:\\Users\\Me\\AppData\\Local\\Temp\\x"), Verdict::Caution(_)));
+        assert_eq!(r.check("C:\\Users\\Me\\Downloads\\setup.exe"), Verdict::Ok);
+        // other spellings of the same places
+        for p in [
+            "\\\\?\\C:\\Windows\\System32",
+            "\\\\.\\C:\\Windows",
+            "\\\\?\\C:\\",
+            "C:\\Temp\\..\\Windows\\System32",
+            "C:\\..\\..\\Windows",
+            "C:\\\\Windows\\.\\System32",
+            "\\\\?\\c:\\users\\me\\documents",
+        ] {
+            assert!(r.check(p).is_forbidden(), "{p}");
+        }
+        assert_eq!(r.check("\\\\?\\D:\\stuff\\old"), Verdict::Ok);
+        assert_eq!(norm("\\\\?\\UNC\\Server\\Share\\x\\..\\..\\..", Os::Windows), "//server/share");
+        assert_eq!(r.check("\\\\server\\share\\folder"), Verdict::Ok);
+        // Windows ignores trailing dots and spaces, except in \\?\ paths
+        assert!(r.check("C:\\Windows.\\System32").is_forbidden());
+        assert!(r.check("C:\\Users\\Me\\Documents. . ").is_forbidden());
+        assert_eq!(r.check("\\\\?\\C:\\Users\\Me\\Documents."), Verdict::Ok);
+    }
+
+    #[test]
+    fn windows_on_another_drive() {
+        let mut r = Rules::for_os(Os::Windows, Some("D:\\Users\\Me"));
+        let env = |k: &str| match k {
+            "SystemRoot" => Some("D:\\WINDOWS".to_string()),
+            "ProgramFiles" => Some("D:\\Program Files".to_string()),
+            "ProgramData" => Some("D:\\ProgramData".to_string()),
+            "SystemDrive" => Some("D:".to_string()),
+            _ => None,
+        };
+        r.add_windows_folders(env);
+        assert!(r.check("D:\\Windows\\System32\\drivers").is_forbidden());
+        assert!(r.check("D:\\Program Files").is_forbidden());
+        assert!(matches!(r.check("D:\\Program Files\\App"), Verdict::Caution(_)));
+        assert!(r.check("D:\\Users").is_forbidden());
+        assert!(r.check("D:\\pagefile.sys").is_forbidden());
+        assert!(r.check("D:\\Users\\Me\\Documents").is_forbidden());
+        assert_eq!(r.check("D:\\Users\\Me\\Videos\\x.mp4"), Verdict::Ok);
+        assert!(r.check("C:\\Windows").is_forbidden()); // the defaults stay
+    }
+
+    #[test]
+    fn unix_spellings() {
+        let r = Rules::for_os(Os::Linux, Some("/home/me/"));
+        assert!(r.check("/home/me/Documents").is_forbidden());
+        assert!(r.check("/tmp/../etc/passwd").is_forbidden());
+        assert!(r.check("//usr//bin/./ls").is_forbidden());
+        assert!(r.check("/home/me/x/../.ssh/id_ed25519").is_forbidden());
+        assert!(r.check("/../..").is_forbidden());
+        assert_eq!(r.check("/home/me/Videos/../Downloads/big.iso"), Verdict::Ok);
+        assert_eq!(norm("a/../../b", Os::Linux), "../b");
     }
 }

@@ -12,6 +12,7 @@ pub mod view;
 pub mod widgets;
 pub mod debug;
 pub mod dupes;
+pub mod cleanup;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod ads;

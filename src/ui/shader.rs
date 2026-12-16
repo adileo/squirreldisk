@@ -104,6 +104,16 @@ void main() {
         float stripe = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) / (9.0 * u_ppp) - u_time * 0.4));
         c = mix(c, c * 1.35, stripe * 0.5);
     }
+    // what can be cleaned: still diagonal bands, like site tape, in the
+    // slice's own colour darkened with a hint of amber
+    if (has_flag(flags, 32.0) && !has_flag(flags, 1.0)) {
+        float period = 12.0 * u_ppp;
+        float s = abs(fract((gl_FragCoord.x - gl_FragCoord.y) / period) - 0.5) * 2.0;
+        float e = 1.6 / period;
+        float band = smoothstep(0.5 - e, 0.5 + e, s);
+        vec3 dark = mix(c * 0.52, vec3(0.95, 0.72, 0.2) * 0.5, 0.2);
+        c = mix(c, dark, band * 0.8);
+    }
     // item being dragged: dim ghost
     if (has_flag(flags, 2.0)) {
         c *= 0.55;

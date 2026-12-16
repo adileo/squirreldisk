@@ -377,6 +377,8 @@ impl App {
         if hit.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        let tip = hit.as_ref().map(|t| (t.key, t.node, t.kind));
+        self.path_tip(ui.ctx(), si, tip, pointer, &theme);
         if resp.clicked() {
             if let Some(t) = hit.clone() {
                 match t.kind {
@@ -439,6 +441,7 @@ impl App {
         let t = s.tree.read().unwrap();
         let root = t.root;
         let collector = s.collector.clone();
+        let junk = if self.settings.cleanup_stripes { s.junk.found.clone() } else { None };
         let p = ui.painter().with_clip_rect(area.expand(2.0));
         for a in s.treemap.draw_list() {
             if a.tile.depth == 0 {
@@ -469,6 +472,18 @@ impl App {
             p.rect_filled(r, cr(radius), with_alpha(fill, a.alpha));
             if a.hover > 0.01 {
                 p.rect_stroke(r, cr(radius), Stroke::new(1.5, with_alpha(Color32::WHITE, 0.6 * a.hover * a.alpha)), egui::StrokeKind::Inside);
+            }
+            let junk = !collected && matches!(a.tile.kind, SegKind::Node(Kind::Dir | Kind::File)) && junk.as_ref().is_some_and(|m| m.hit(&t, a.tile.node).is_some());
+            if junk && r.width() > 3.0 && r.height() > 3.0 {
+                // what can be cleaned: still bands like site tape, on one grid
+                // for the whole chart, as in the sunburst's shader
+                let dark = lerp_color(lerp_color(fill, Color32::BLACK, 0.48), Color32::from_rgb(242, 184, 51), 0.1);
+                let hp = p.with_clip_rect(r.intersect(area));
+                let mut k = ((r.left() - r.bottom()) / 12.0).floor() * 12.0;
+                while k < r.right() - r.top() {
+                    hp.line_segment([Pos2::new(k + r.top(), r.top()), Pos2::new(k + r.bottom(), r.bottom())], Stroke::new(4.2, with_alpha(dark, 0.8 * a.alpha)));
+                    k += 12.0;
+                }
             }
             if collected && r.width() > 8.0 && r.height() > 8.0 {
                 // diagonal hatch for items waiting in the collector
@@ -512,9 +527,9 @@ impl App {
             let msg = if scanning { tr("Scanning…") } else { tr("Empty") };
             ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, font(13.0), theme.text_faint);
         }
-        if scanning {
+        if let Some(pr) = s.live_progress().cloned() {
             let p = ui.painter().clone();
-            self.scan_pill(&p, chart, si);
+            self.scan_pill(&p, chart, &pr);
         }
         let _ = lighten;
     }

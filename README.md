@@ -34,21 +34,6 @@
 All builds are on the [releases page](https://github.com/adileo/squirreldisk/releases). SquirrelDisk updates itself when a new version comes out.
 
 <details>
-<summary>macOS says the app can't be opened</summary>
-
-SquirrelDisk is distributed outside the App Store, so macOS asks for confirmation the first time.
-
-1. Open SquirrelDisk once and close the warning.
-2. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the SquirrelDisk message, then confirm.
-
-If macOS reports the app as damaged, run this in Terminal and open it again:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/SquirrelDisk.app
-```
-</details>
-
-<details>
 <summary>Windows shows "Windows protected your PC"</summary>
 
 Click **More info**, then **Run anyway**. For the portable `.exe` you can also right-click the file, choose **Properties**, tick **Unblock** and press **OK**.
@@ -175,6 +160,16 @@ Fully AI-generated pull requests are not welcome. Code written with the help of 
 - **Be ready to explain your choices.** If asked, you should be able to justify the technical decisions in the code you submit.
 
 Pull requests that haven't been tested, or whose author can't explain them, may be closed. If in doubt just open an issue.
+
+## Disclaimer
+
+SquirrelDisk is provided as is, without any warranty, as stated in sections 15 and 16 of the [license](LICENSE). You use it at your own risk.
+
+SquirrelDisk deletes files only when you confirm, never touches the places its safety rules protect, and moves files to the Trash unless you choose otherwise. Still:
+
+- **Files deleted permanently, or securely erased, can't be recovered**, not even from the Trash.
+- **Cleanup rules are a guide, not a guarantee.** A cache or a build folder may still hold something you need: look at what you select before deleting it.
+- **Keep a backup** of anything you may need before you free up space.
 
 ## License
 

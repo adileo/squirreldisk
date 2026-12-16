@@ -1,4 +1,26 @@
-## SquirrelDisk 2.6.1
+## SquirrelDisk 2.7.0
+
+- **macOS: signed and notarized by Apple.** SquirrelDisk now opens like any other Mac app, without the "can't be opened" warning or the trip to Privacy & Security. Updates replace the whole app, so it stays signed. After this update, Full Disk Access may need turning on once more; from then on it stays on across updates.
+- **Free up space.** A new tool on the home screen scans a disk or a folder and lists the caches, logs, temporary files, crash reports and build leftovers (`node_modules`, `target`, `.venv`, Xcode's DerivedData…) that apps make again, grouped by kind with their size. What is safe to remove is ticked already; what may hold something you want, like the Trash or Xcode archives, is marked "check first" and left for you to choose. Delete them, or gather them in the chart to look first; nothing goes without your confirmation, and protected places are never touched. On Windows it knows the caches and logs of more than 1,600 programs.
+- **Striped where it can be cleaned.** In the chart, slices and tiles that can be cleaned are drawn with stripes, and resting the pointer on one says what it is. Turn it off in Settings with "Stripe what can be cleaned".
+- **Rescan a folder.** Right-click a folder and choose "Rescan", or press ⌘R (Ctrl+R on Windows and Linux) to scan the folder on screen again, without rescanning the whole disk. Thanks @paymog!
+- **macOS: Full Disk Access in one step.** Before a scan, SquirrelDisk explains how to give it Full Disk Access and opens the right page of System Settings, so macOS stops asking for every protected folder. "Scan without it" works as before; the reminder shows until access is on. Thanks @everm1nd!
+- **A calmer home screen.** Softer colors that mean something (blue for internal disks, amber for removable ones), quiet buttons, and each disk's usage as a thin line along the bottom of its card: when a disk is nearly full, its free space turns amber. The cards to scan a folder, a server or cloud storage take half the room.
+- **Full path on hover.** Rest the pointer on a slice or a tile for a moment to see its full path; a long one is shortened in the middle, keeping the file name. Thanks @damjanuzelac for asking!
+- **Much lighter on the GPU.** The animated chart background now runs at 30 frames per second and stops while the window is in the background, instead of redrawing as fast as the screen allows. Thanks @AoSankaku for the report and @sscoob!
+- Fixed: on Linux, a crash when a folder had Chinese or Korean names and the system font was a variable Noto CJK font (Fedora and others). A system font SquirrelDisk can't read is now skipped instead of closing the app. Thanks @MagHz for the detailed report, and @dajiaohuang and @sscoob for the fix!
+- Fixed: on Windows, 简 and other Simplified Chinese characters showed as empty boxes when the app was in Japanese. Thanks @sscoob!
+- Fixed: on Windows, some of the deletion safeguards never applied: the folders in your user folder (Documents, Desktop, Downloads, Pictures, AppData) and paths written as `\\?\C:\…` or with `..`. They are now protected however the path is written, and Windows' own folders are protected even when Windows isn't on C:. Thanks @sscoob!
+- Fixed: on Windows, "Scan with SquirrelDisk" in the folder menu showed an "access denied" message, and on a drive it did nothing. The menu entry is corrected by itself when SquirrelDisk starts. Thanks @kiwivda for the report and the diagnosis, and @sanketlakhera!
+- Fixed: on Windows, "Show in file manager" opened Documents instead of showing the file, for paths with spaces or commas. Thanks @Ykulvaarlck for the report and @sscoob!
+- Fixed: on Linux, a broken audio output could fill the disk with "audio stream error" messages. SquirrelDisk now opens the audio output only to play a sound (sounds are off by default) and closes it after 30 seconds of silence, so Bluetooth headphones are no longer held by it either. Thanks @asmerovski for the report and @sbellity!
+- **Every letter in the app's own font.** Russian, Ukrainian, Polish, Turkish and Vietnamese no longer borrow some letters from a system font, so titles and buttons stay bold and words don't mix two fonts. Buttons on the home screen widen to fit longer words, and many Russian labels read more naturally. Thanks @isaymon!
+- On Windows, Task Manager and the file's Properties now show SquirrelDisk with its version, instead of `squirreldisk.exe`. Thanks @kiwivda!
+- The right-click menu is now as wide as its longest item, so long translations are no longer cut off. Thanks @Romnet!
+- The sponsor space is hidden when there is no sponsor, and sponsors can show a picture, also animated.
+- SquirrelDisk now writes a short `last-launch.log` in its settings folder (graphics driver, startup errors), to help track down a blank window on some Windows PCs.
+
+### From 2.6.1
 
 - **Windows is back.** 2.6.0 shipped for macOS and Linux only; this release brings the duplicate finder to Windows too.
 - Fixed: on Windows, a file reached through two overlapping places (a folder and a folder inside it) could be listed as a duplicate of itself. As an extra guard on every system, a copy is never removed if it turns out to be the same file as the copy kept.
@@ -75,12 +97,6 @@
 - **Linux:** `SquirrelDisk-x86_64.AppImage` (recommended) or `SquirrelDisk-Linux-x86_64.tar.gz`.
 
 ### First launch
-**macOS** — if macOS says SquirrelDisk can't be opened: open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. If it says the app is damaged, run in Terminal:
-
-```
-xattr -dr com.apple.quarantine /Applications/SquirrelDisk.app
-```
-
 **Windows** — if you see "Windows protected your PC", click **More info → Run anyway**. For the portable `.exe` you can also right-click it → **Properties** → tick **Unblock**.
 
 The `squirreldisk-agent-*` files are used automatically when scanning remote servers.

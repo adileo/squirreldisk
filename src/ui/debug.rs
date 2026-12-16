@@ -4,8 +4,10 @@
 //! * `SQD_SCAN=<path>`       start scanning a folder at launch
 //! * `SQD_SHOT=<prefix>`     save screenshots as `<prefix>-<n>.bmp`
 //! * `SQD_SHOT_AT=3,8`       seconds after launch at which to shoot
-//! * `SQD_MODAL=settings|settings-end|ssh|sshauth|rclone|delete` open a modal before shooting
+//! * `SQD_MODAL=settings|settings-end|ssh|sshauth|rclone|delete|fda` open a modal before shooting
+//! * `SQD_DELETE_MODE=1`    with `SQD_MODAL=delete`, the deletion mode to show
 //! * `SQD_COLLECT=2`         collect the N biggest children of the root
+//! * `SQD_RESCAN=1`          once scanned, rescan the root's biggest folder
 //! * `SQD_QUIT=1`            quit after the last screenshot
 //! * `SQD_FULLSCREEN=1`      go full screen at launch
 //! * `SQD_ZOOM=2`           draw everything twice as big (sharp screenshots
@@ -29,6 +31,7 @@ pub struct Debug {
     pending: bool,
     modal_done: bool,
     collect_done: bool,
+    rescan_done: bool,
 }
 
 impl Debug {
@@ -46,7 +49,7 @@ impl App {
         if let Ok(u) = std::env::var("SQD_UPDATE") {
             use crate::update::{Release, State};
             let notes = std::env::var("SQD_UPDATE_NOTES").ok().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-            let release = Release { version: "9.9.9".into(), notes, asset_url: (!self.settings.auto_install).then(String::new) };
+            let release = Release { version: "9.9.9".into(), notes, asset_url: (!self.settings.auto_install).then(String::new), app_url: None };
             *self.updater.latest.lock().unwrap() = Some(release.clone());
             *self.updater.state.lock().unwrap() = match u.as_str() {
                 "available" => State::Available(release),
@@ -58,6 +61,17 @@ impl App {
             self.debug.started = true;
             if let Some(z) = std::env::var("SQD_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {
                 ctx.set_zoom_factor(z);
+            }
+            // SQD_SCREEN=cleanup [SQD_CLEANUP=<folder>]: "Free up space", on that folder
+            if std::env::var("SQD_SCREEN").as_deref() == Ok("cleanup") {
+                self.open_cleanup();
+                if let Ok(dir) = std::env::var("SQD_CLEANUP") {
+                    let t = Target::Folder(PathBuf::from(dir));
+                    if let Some(c) = self.cleanup.as_mut() {
+                        c.target = Some(t.clone());
+                    }
+                    self.begin_session(t);
+                }
             }
             if std::env::var("SQD_SCREEN").as_deref() == Ok("dupes") {
                 if std::env::var_os("SQD_DUPES_PICK").is_some() {
@@ -82,9 +96,18 @@ impl App {
             }
             if let Ok(p) = std::env::var("SQD_SCAN") {
                 if let Some(v) = self.volumes.iter().find(|v| v.mount == p).cloned() {
-                    self.start_session(Target::Volume(v));
+                    self.begin_session(Target::Volume(v));
                 } else {
-                    self.start_session(Target::Folder(PathBuf::from(p)));
+                    self.begin_session(Target::Folder(PathBuf::from(p)));
+                }
+            }
+        }
+        if !self.debug.rescan_done && std::env::var_os("SQD_RESCAN").is_some() {
+            if let Some(s) = self.sessions.first().filter(|s| s.progress.is_done()) {
+                self.debug.rescan_done = true;
+                let biggest = s.tree.read().unwrap().sorted_children(0).into_iter().next();
+                if let Some(node) = biggest {
+                    self.rescan(0, node);
                 }
             }
         }
@@ -142,6 +165,8 @@ impl App {
                         self.rclone_install = Some(crate::rclone::install(ctx.clone()));
                     }
                 }
+                #[cfg(target_os = "macos")]
+                Ok("fda") => self.open_modal(Modal::FullDiskAccess { target: Target::Folder(PathBuf::from("/")), checked: std::time::Instant::now() }),
                 Ok("dupes-delete") => self.open_modal(Modal::DupesConfirm { ack: false, permanent: true }),
                 Ok("dupes-menu") => {
                     if let Some(d) = self.dupes.as_mut() {
@@ -150,7 +175,13 @@ impl App {
                 }
                 Ok("delete") => {
                     if !self.sessions.is_empty() {
-                        self.open_delete_confirm(0)
+                        self.open_delete_confirm(0);
+                        // SQD_DELETE_MODE=1 picks "Delete permanently" (0 trash, 2 backup, 3 cloud)
+                        if let (Some(Modal::ConfirmDelete { mode, .. }), Some(m)) =
+                            (self.modal.as_mut(), std::env::var("SQD_DELETE_MODE").ok().and_then(|v| v.parse().ok()))
+                        {
+                            *mode = m;
+                        }
                     }
                 }
                 _ => {}

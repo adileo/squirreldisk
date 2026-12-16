@@ -307,6 +307,7 @@ mod tests {
             let src = [
                 include_str!("ui/home.rs"),
                 include_str!("ui/dupes.rs"),
+                include_str!("ui/cleanup.rs"),
                 include_str!("ui/view.rs"),
                 include_str!("ui/modals.rs"),
                 include_str!("ui/cloud.rs"),

@@ -4,6 +4,7 @@
 //! |-----------------------------|-------------------------------------------|-----------------------------------|
 //! | at launch                   | `GET  /ads.json?v=<app version>`          | app version, OS and CPU type      |
 //! | every hour while open       | `GET  /ads.json?v=<app version>&ping=1`   | the same, marked as not a launch  |
+//! | when an ad with a picture is shown, as its cache allows | `GET /<picture>` | which picture: the ad shown |
 //! | when you click the banner   | browser opens `GET /c/<ad id>?p=<place>`  | ad id + "home"/"panel"            |
 //! | at most once a day          | `POST /impressions`                       | `{v, counts:[{ad, placement, n}]}`|
 //!
@@ -12,7 +13,10 @@
 //!
 //! No user id, device id, cookie, timestamp, path, file name, interest or disk
 //! information is ever included. Interests are only used locally to choose
-//! among ads that were all downloaded anyway.
+//! among ads that were all downloaded anyway. The picture of the ad shown is
+//! downloaded from this server only, never from a sponsor's, and kept as long
+//! as its cache headers allow (asked again with `If-None-Match` and
+//! `If-Modified-Since`).
 //!
 //! The server counts `/ads.json` requests without `ping` as launches, and
 //! all of them to know how many copies are open. From the IP address it
@@ -53,20 +57,66 @@ pub fn fetch_catalog(still_open: bool) -> Option<Vec<Ad>> {
     let url = format!("{API}/ads.json?v={}{}", env!("CARGO_PKG_VERSION"), if still_open { "&ping=1" } else { "" });
     let mut resp = ureq::get(&url).header("User-Agent", UA).call().ok()?;
     let catalog: Catalog = resp.body_mut().read_json().ok()?;
-    Some(
-        catalog
-            .ads
-            .into_iter()
-            // only safe links, short texts, and ids usable in a URL path
-            .filter(|a| a.url.starts_with("https://") && !a.title.trim().is_empty())
-            .filter(|a| !a.id.is_empty() && a.id.len() <= 64 && a.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-            .map(|mut a| {
-                a.title = a.title.chars().take(80).collect();
-                a.text = a.text.chars().take(160).collect();
-                a
-            })
-            .collect(),
-    )
+    Some(clean(catalog.ads, false))
+}
+
+/// A catalog from a file, to try ads out (`SQUIRRELDISK_ADS`). Its pictures
+/// are paths relative to the file.
+pub fn read_catalog_file(path: &std::path::Path) -> Option<Vec<Ad>> {
+    let catalog: Catalog = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some(clean(catalog.ads, true))
+}
+
+/// Keeps only safe links, short texts, ids usable in a URL path and
+/// pictures on this server (`local`: any picture).
+fn clean(ads: Vec<Ad>, local: bool) -> Vec<Ad> {
+    ads.into_iter()
+        .filter(|a| a.url.starts_with("https://") && !a.title.trim().is_empty())
+        .filter(|a| !a.id.is_empty() && a.id.len() <= 64 && a.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .map(|mut a| {
+            a.title = a.title.chars().take(80).collect();
+            a.text = a.text.chars().take(160).collect();
+            if !local {
+                let ours = |u: &String| u.starts_with(&format!("{API}/"));
+                if !ours(&a.image) {
+                    a.image.clear();
+                }
+                a.images.retain(ours);
+            }
+            a.images.truncate(4);
+            a
+        })
+        .collect()
+}
+
+/// The answer to [`fetch_image`].
+pub struct ImageResponse {
+    /// The picture; None when the server says the copy we have is current (304).
+    pub body: Option<Vec<u8>>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub cache_control: Option<String>,
+}
+
+/// `GET <picture>`, at most [`super::images::MAX_BYTES`]; conditional when
+/// we have a copy (`etag`, `last_modified`).
+pub fn fetch_image(url: &str, etag: Option<&str>, last_modified: Option<&str>) -> Option<ImageResponse> {
+    let mut req = ureq::get(url).header("User-Agent", UA);
+    if let Some(e) = etag {
+        req = req.header("If-None-Match", e);
+    }
+    if let Some(l) = last_modified {
+        req = req.header("If-Modified-Since", l);
+    }
+    let mut resp = req.call().ok()?;
+    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let (etag, last_modified, cache_control) = (header("etag"), header("last-modified"), header("cache-control"));
+    let body = match resp.status().as_u16() {
+        304 => None,
+        200 => Some(resp.body_mut().with_config().limit(super::images::MAX_BYTES).read_to_vec().ok()?),
+        _ => return None,
+    };
+    Some(ImageResponse { body, etag, last_modified, cache_control })
 }
 
 /// `GET /c/<id>?p=<placement>`: opened in the browser; the server counts

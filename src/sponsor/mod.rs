@@ -17,6 +17,7 @@
 //! id, and view counts are sent as daily totals with no identifier of any kind.
 //! Both personalization and measurement can be switched off in Settings.
 
+pub mod images;
 pub mod interests;
 pub mod wire;
 
@@ -25,7 +26,6 @@ use crate::i18n::{tr, trf};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-pub const SPONSORS_URL: &str = "https://www.squirreldisk.com/sponsors";
 
 /// Targeting rules attached to an ad. Every listed condition must hold;
 /// empty lists / `None` mean "any".
@@ -52,7 +52,7 @@ impl Target {
     }
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct Ad {
     /// Stable identifier, used for the click redirect and view counts.
     pub id: String,
@@ -63,6 +63,29 @@ pub struct Ad {
     pub url: String,
     #[serde(default)]
     pub icon: String,
+    /// Pictures covering the whole banner (PNG, JPEG or GIF, also animated),
+    /// on this app's server, in the banner's two shapes: the banner shows
+    /// the one closest to its own proportions (see `ui::ads::fit`).
+    /// Without any, it shows icon and texts.
+    ///
+    /// | banner          | size in points       | picture (2×)          |
+    /// |-----------------|----------------------|-----------------------|
+    /// | home            | 796–820 × 52 (15.5:1) | 1640 × 104            |
+    /// | next to a chart | 310–440 × 52 (6–8.5:1)| 880 × 104, the text within the middle 620 |
+    ///
+    /// The "Sponsor" label covers the right end of either: leave its last
+    /// 260 pixels free of text. A picture that would lose more than a fifth
+    /// to fit is shown whole instead, on the banner's background.
+    #[serde(default)]
+    pub images: Vec<String>,
+    /// A single picture: the same as one entry of `images`.
+    #[serde(default)]
+    pub image: String,
+    /// Hides the "Sponsor" label (and with it the "why this ad" card), for
+    /// the app's own promotions. A sponsor's ad should keep it, or say in
+    /// its picture that it is one: advertising must be recognizable.
+    #[serde(default)]
+    pub hide_label: bool,
     #[serde(default = "one")]
     pub weight: u32,
     #[serde(default)]
@@ -74,21 +97,9 @@ fn one() -> u32 {
 }
 
 impl Ad {
-    /// Shown when there is nothing to serve (offline, empty catalog, no match).
-    pub fn house() -> Ad {
-        Ad {
-            id: String::new(),
-            title: tr("Your brand here").into(),
-            text: tr("Reach people who care about their disks.").into(),
-            url: SPONSORS_URL.into(),
-            icon: "acorn".into(),
-            weight: 1,
-            target: Target::default(),
-        }
-    }
-
-    pub fn is_house(&self) -> bool {
-        self.id.is_empty()
+    /// Every picture of the ad, `image` first.
+    pub fn picture_urls(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.image.as_str()).chain(self.images.iter().map(|s| s.as_str())).filter(|u| !u.is_empty())
     }
 }
 
@@ -199,6 +210,10 @@ fn pick<'a>(candidates: &'a [(Ad, Vec<String>)], seed: u64) -> Option<&'a (Ad, V
 
 pub struct Sponsors {
     catalog: Arc<Mutex<Vec<Ad>>>,
+    images: images::Store,
+    /// Ads read from a file (`SQUIRRELDISK_ADS`), with their pictures in
+    /// this folder: nothing is downloaded or counted.
+    local: Option<std::path::PathBuf>,
     signals: Arc<Mutex<Signals>>,
     seed: u64,
     /// (ad id, placement) already counted during this launch.
@@ -213,6 +228,9 @@ impl Sponsors {
         let catalog = Arc::new(Mutex::new(Vec::new()));
         let signals = Arc::new(Mutex::new(Signals { os: "", ..Default::default() }));
         let pending = Arc::new(Mutex::new(wire::PendingCounts::load()));
+        let images = images::Store::default();
+        let file = std::env::var_os("SQUIRRELDISK_ADS").filter(|f| !f.is_empty()).map(std::path::PathBuf::from);
+        let local = file.as_ref().map(|f| f.parent().map(|d| d.to_path_buf()).unwrap_or_default());
         let (c, s, p) = (catalog.clone(), signals.clone(), pending.clone());
         std::thread::spawn(move || {
             let detected = Signals::detect();
@@ -221,7 +239,13 @@ impl Sponsors {
                 sig.os = detected.os;
                 sig.lang = detected.lang;
             }
+            if let Some(file) = file {
+                // trying ads out: no network, nothing counted
+                *c.lock().unwrap() = wire::read_catalog_file(&file).unwrap_or_default();
+                return;
+            }
             if let Some(ads) = wire::fetch_catalog(false) {
+                images::prune_cache(&ads);
                 *c.lock().unwrap() = ads;
             }
             if measurement {
@@ -230,12 +254,13 @@ impl Sponsors {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
                 if let Some(ads) = wire::fetch_catalog(true) {
+                    images::prune_cache(&ads);
                     *c.lock().unwrap() = ads;
                 }
             }
         });
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
-        Sponsors { catalog, signals, seed, seen: Mutex::new(HashSet::new()), pending }
+        Sponsors { catalog, images, local, signals, seed, seen: Mutex::new(HashSet::new()), pending }
     }
 
     pub fn set_disk(&self, full: Option<f32>, external_drive: bool) {
@@ -262,21 +287,40 @@ impl Sponsors {
         self.signals.lock().unwrap().clone()
     }
 
-    /// Chooses the ad to display, locally.
-    pub fn choose(&self, personalized: bool) -> Choice {
+    /// The pictures of `ad` downloaded and decoded so far, with their URLs.
+    pub fn pictures(&self, ad: &Ad) -> Vec<(String, Arc<images::Picture>)> {
+        let store = self.images.lock().unwrap();
+        ad.picture_urls()
+            .filter_map(|u| match store.get(u) {
+                Some(images::State::Ready(p)) => Some((u.to_string(), p.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a picture of `ad` is still on its way (its banner waits for
+    /// it rather than show its texts first).
+    pub fn pictures_loading(&self, ad: &Ad) -> bool {
+        let store = self.images.lock().unwrap();
+        ad.picture_urls().any(|u| matches!(store.get(u), Some(images::State::Loading)))
+    }
+
+    /// Chooses the ad to display, locally. None when there is no sponsor:
+    /// the banner is then hidden.
+    pub fn choose(&self, personalized: bool) -> Option<Choice> {
         let signals = self.signals.lock().unwrap().clone();
         let catalog = self.catalog.lock().unwrap();
         let candidates: Vec<(Ad, Vec<String>)> =
             catalog.iter().filter_map(|ad| evaluate(&ad.target, &signals, personalized).map(|why| (ad.clone(), why))).collect();
-        match pick(&candidates, self.seed) {
-            Some((ad, why)) => Choice { ad: ad.clone(), reasons: why.clone() },
-            None => Choice { ad: Ad::house(), reasons: Vec::new() },
-        }
+        let choice = pick(&candidates, self.seed).map(|(ad, why)| Choice { ad: ad.clone(), reasons: why.clone() })?;
+        // only the pictures of the ad shown are downloaded
+        images::request(&self.images, choice.ad.picture_urls(), self.local.as_deref());
+        Some(choice)
     }
 
     /// Counts a view (at most once per ad and placement per launch).
     pub fn record_view(&self, ad: &Ad, placement: &'static str, measurement: bool) {
-        if ad.is_house() || !measurement {
+        if self.local.is_some() || !measurement {
             return;
         }
         if self.seen.lock().unwrap().insert((ad.id.clone(), placement)) {
@@ -288,7 +332,7 @@ impl Sponsors {
 
     /// Where a click should go.
     pub fn click_url(&self, ad: &Ad, placement: &'static str, measurement: bool) -> String {
-        if ad.is_house() || !measurement {
+        if self.local.is_some() || !measurement {
             ad.url.clone()
         } else {
             wire::click_redirect(&ad.id, placement)
@@ -325,7 +369,10 @@ mod tests {
 
     #[test]
     fn weighted_pick_is_stable() {
-        let mk = |id: &str, w| (Ad { id: id.into(), weight: w, ..Ad::house() }, vec![]);
+        let mk = |id: &str, w| {
+            let ad = Ad { id: id.into(), title: id.into(), weight: w, ..Default::default() };
+            (ad, vec![])
+        };
         let c = vec![mk("a", 1), mk("b", 5)];
         let first = pick(&c, 42).unwrap().0.id.clone();
         assert_eq!(pick(&c, 42).unwrap().0.id, first);

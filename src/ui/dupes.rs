@@ -1864,14 +1864,14 @@ fn dupes_preview(ui: &mut Ui, panel: Rect, d: &mut DupesUi, theme: &Theme) {
 // ---------------------------------------------------------------------------
 // drawing helpers
 
-fn card(p: &Painter, r: Rect, theme: &Theme) {
+pub(super) fn card(p: &Painter, r: Rect, theme: &Theme) {
     widgets::shadow(p, r, 12.0, 0.4, theme);
     p.rect_filled(r, cr(12.0), with_alpha(theme.surface, if theme.dark { 0.72 } else { 0.9 }));
     p.rect_stroke(r, cr(12.0), Stroke::new(1.0, with_alpha(theme.stroke, 0.6)), egui::StrokeKind::Inside);
 }
 
 /// 0 empty, 1 some, 2 checked.
-fn draw_checkbox(p: &Painter, b: Rect, state: u8, hovered: bool, theme: &Theme, alpha: f32) {
+pub(super) fn draw_checkbox(p: &Painter, b: Rect, state: u8, hovered: bool, theme: &Theme, alpha: f32) {
     let fill = match state {
         0 => if hovered { theme.surface_hi } else { with_alpha(theme.bg_bottom, 0.6) },
         _ => if hovered { lighten(theme.accent, 0.06) } else { theme.accent },
@@ -1890,7 +1890,7 @@ fn draw_checkbox(p: &Painter, b: Rect, state: u8, hovered: bool, theme: &Theme, 
 }
 
 /// Small rounded tag; returns its width.
-fn tag(p: &Painter, left_center: Pos2, text: &str, color: Color32, _theme: &Theme) -> f32 {
+pub(super) fn tag(p: &Painter, left_center: Pos2, text: &str, color: Color32, _theme: &Theme) -> f32 {
     let g = p.layout_no_wrap(text.to_string(), bold(10.0), color);
     let r = Rect::from_min_size(Pos2::new(left_center.x, left_center.y - 9.0), Vec2::new(g.size().x + 14.0, 18.0));
     p.rect_filled(r, cr(9.0), with_alpha(color, 0.16));

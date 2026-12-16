@@ -322,12 +322,17 @@ impl Tree {
 
     /// Copies another tree's root subtree under `parent` (used for incremental rescans).
     pub fn graft(&mut self, parent: u32, other: &Tree, name: &str) -> u32 {
+        self.graft_node(parent, other, other.root, name)
+    }
+
+    /// Copies the subtree of `other`'s node `from` under `parent`, named `name`.
+    pub fn graft_node(&mut self, parent: u32, other: &Tree, from: u32, name: &str) -> u32 {
         let mut map: HashMap<u32, u32> = HashMap::new();
-        let o_root = other.get(other.root);
+        let o_root = other.get(from);
         let new_root = self.add_child(parent, name, o_root.kind, o_root.size, o_root.files);
         self.get_mut(new_root).flags = o_root.flags;
-        map.insert(other.root, new_root);
-        let mut stack = vec![other.root];
+        map.insert(from, new_root);
+        let mut stack = vec![from];
         while let Some(o) = stack.pop() {
             let dst = map[&o];
             for c in other.children(o) {

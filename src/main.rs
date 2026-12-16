@@ -4,6 +4,8 @@
 #![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
 mod agent;
+#[cfg(feature = "gui")]
+mod cleanup;
 mod cli;
 mod delete;
 #[cfg(unix)]
@@ -19,6 +21,8 @@ mod disks;
 mod dupes;
 #[cfg(feature = "gui")]
 mod i18n;
+#[cfg(feature = "gui")]
+mod launchlog;
 #[cfg(feature = "gui")]
 mod icon;
 #[cfg(feature = "gui")]
@@ -41,7 +45,7 @@ fn main() {
         println!("{secret}");
         return;
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args().skip(1).map(cli::clean_arg).collect();
     #[cfg(windows)]
     if let Some(code) = console_shim(&args) {
         std::process::exit(code);
@@ -171,12 +175,14 @@ fn run_gui(folder: Option<std::path::PathBuf>) {
     }
     // centred at the default size; the app then sizes it to the screen
     let options = eframe::NativeOptions { viewport, multisampling: 0, centered: true, ..Default::default() };
+    launchlog::start();
     if let Err(e) = eframe::run_native("SquirrelDisk", options, Box::new(|cc| {
         let mut app = ui::app::App::new(cc);
         app.open_at_start = folder;
         Ok(Box::new(app))
     })) {
         eprintln!("SquirrelDisk failed to start: {e}");
+        launchlog::line(&format!("failed to start: {e}"));
         std::process::exit(1);
     }
 }

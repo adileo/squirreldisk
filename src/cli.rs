@@ -43,6 +43,23 @@ pub fn absolute(path: &std::path::Path) -> PathBuf {
     p
 }
 
+/// On Windows, `"D:\"` on a command line reaches the program as `D:"`: the
+/// backslash escapes the closing quote. That happens with the folder menu on
+/// a drive and when a drive root is typed quoted in a terminal. No Windows
+/// path can contain a quote, so trailing ones are dropped (and the root's
+/// backslash put back). Elsewhere arguments are left alone.
+pub fn clean_arg(a: String) -> String {
+    if !cfg!(windows) || !a.ends_with('"') {
+        return a;
+    }
+    let t = a.trim_end_matches('"');
+    if t.len() == 2 && t.ends_with(':') {
+        format!("{t}\\")
+    } else {
+        t.to_string()
+    }
+}
+
 /// True for the arguments this module handles (the rest opens the app).
 pub fn handles(args: &[String]) -> bool {
     matches!(args.first().map(|s| s.as_str()), Some("scan" | "help" | "--help" | "-h" | "--version" | "-V"))
@@ -302,6 +319,30 @@ fn node_json(tree: &Tree, id: u32, o: &Options, depth: usize) -> JsonNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stray_quotes() {
+        let c = |s: &str| clean_arg(s.to_string());
+        assert_eq!(c(r"C:\Users\me"), r"C:\Users\me");
+        assert_eq!(c("--json"), "--json");
+        if cfg!(windows) {
+            assert_eq!(c("H:\""), r"H:\"); // "H:\" as Windows splits it
+            assert_eq!(c("C:\\Users\\me\""), r"C:\Users\me");
+        } else {
+            assert_eq!(c("H:\""), "H:\"");
+        }
+    }
+
+    /// Explorer refuses to run a menu command that starts with `\\?\`.
+    #[cfg(windows)]
+    #[test]
+    fn app_path_without_extended_prefix() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(std::fs::canonicalize(&exe).unwrap().to_string_lossy().starts_with(r"\\?\"));
+        let p = absolute(&exe);
+        assert!(!p.to_string_lossy().starts_with(r"\\"), "{}", p.display());
+        assert!(p.is_file());
+    }
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()

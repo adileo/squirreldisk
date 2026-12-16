@@ -16,7 +16,9 @@ fn target() -> Option<PathBuf> {
         return Some(p);
     }
     let exe = std::env::current_exe().ok()?;
-    Some(std::fs::canonicalize(&exe).unwrap_or(exe))
+    // canonical, but without Windows' `\\?\` prefix: Explorer refuses to run
+    // a menu command that starts with it ("access denied", #90)
+    Some(crate::cli::absolute(&exe))
 }
 
 /// `…/SquirrelDisk.app` when running from a bundle.
@@ -100,12 +102,18 @@ mod imp {
     use super::*;
     use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ};
 
-    /// Per-user verbs: on a folder, a folder's background and a drive. On
-    /// Windows 11 they're under "Show more options" (the new menu only
-    /// takes packaged apps). The installer removes them on uninstall.
+    /// Per-user verbs: on a folder, a folder's background and a drive, with
+    /// the argument each passes. On Windows 11 they're under "Show more
+    /// options" (the new menu only takes packaged apps). The installer
+    /// removes them on uninstall.
+    ///
+    /// A drive's `%1` is a root like `H:\`, so quoted it would end in `\"`,
+    /// which Windows reads as an escaped quote (`H:"`): it goes unquoted, as
+    /// drive roots have no spaces. A folder background's `%V` is a root too
+    /// when the window shows a drive: `main` drops the stray quote then.
     const KEYS: [(&str, &str); 3] = [
-        (r"Software\Classes\Directory\shell\SquirrelDisk", "%1"),
-        (r"Software\Classes\Directory\Background\shell\SquirrelDisk", "%V"),
+        (r"Software\Classes\Directory\shell\SquirrelDisk", "\"%1\""),
+        (r"Software\Classes\Directory\Background\shell\SquirrelDisk", "\"%V\""),
         (r"Software\Classes\Drive\shell\SquirrelDisk", "%1"),
     ];
 
@@ -115,7 +123,7 @@ mod imp {
             if on {
                 set(key, None, label)?;
                 set(key, Some("Icon"), &format!("\"{exe}\",0"))?;
-                set(&format!(r"{key}\command"), None, &format!("\"{exe}\" \"{arg}\""))?;
+                set(&format!(r"{key}\command"), None, &format!("\"{exe}\" {arg}"))?;
             } else {
                 // SAFETY: valid null-terminated string; a missing key is fine.
                 unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(key).as_ptr()) };
