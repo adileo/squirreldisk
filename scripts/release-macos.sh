@@ -46,7 +46,16 @@ if [ -z "${SIGN_IDENTITY:-}" ] && [ -n "${MACOS_CERT_P12:-}" ]; then
     # shellcheck disable=SC2046
     security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
     SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KC" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
-    [ -n "$SIGN_IDENTITY" ] || { echo "no Developer ID Application identity in MACOS_CERT_P12" >&2; exit 1; }
+    if [ -z "$SIGN_IDENTITY" ]; then
+        # say what the secret did hold (names and hashes only: nothing secret)
+        echo "no Developer ID Application identity in MACOS_CERT_P12" >&2
+        echo "identities found, valid or not:" >&2
+        security find-identity -p codesigning "$KC" >&2 || true
+        echo "certificates found:" >&2
+        security find-certificate -a -Z "$KC" 2>/dev/null | grep -E 'SHA-1|"labl"' >&2 || true
+        echo "private keys found: $(security dump-keychain "$KC" 2>/dev/null | grep -c 'class: 0x00000010' || true)" >&2
+        exit 1
+    fi
 fi
 
 if [ -z "${SIGN_IDENTITY:-}" ]; then
