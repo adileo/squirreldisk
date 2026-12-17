@@ -1189,6 +1189,13 @@ impl eframe::App for App {
         } else {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+
+        // Let winit defer redraws so a covered Wayland window can still
+        // answer compositor pings.
+        #[cfg(target_os = "linux")]
+        if let Some(window) = frame.winit_window() {
+            window.pre_present_notify();
+        }
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
