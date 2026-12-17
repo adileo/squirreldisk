@@ -1,0 +1,14 @@
+{
+  "name": "Lagoon",
+  "base": "Midnight Neon",
+  "bg_top": "#0B2935",
+  "bg_bottom": "#06191F",
+  "surface": "#103744",
+  "surface_hi": "#185060",
+  "stroke": "#286172",
+  "text_dim": "#A1C9CD",
+  "text_faint": "#79A6AF",
+  "accent": "#55E4BE",
+  "accent2": "#FFB164",
+  "wheel": ["#1FC8B7", "#78E0B0", "#F8D67F", "#FF9866", "#EA7BA7", "#8889EB", "#51B8EF"]
+}

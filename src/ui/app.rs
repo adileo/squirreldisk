@@ -316,8 +316,8 @@ pub struct CtxMenu {
 
 pub struct App {
     pub settings: Settings,
-    pub theme: Theme,
-    pub themes: Vec<Theme>,
+    pub theme: Arc<Theme>,
+    pub themes: Vec<Arc<Theme>>,
     pub sounds: Option<Sounds>,
     pub gl: Option<Arc<Mutex<SunburstGl>>>,
     pub screen: Screen,
@@ -502,7 +502,8 @@ impl App {
         let lang = crate::i18n::resolve(&std::env::var("SQUIRRELDISK_LANG").unwrap_or_else(|_| settings.language.clone()));
         crate::i18n::set_language(lang);
         install_fonts(&cc.egui_ctx, lang, false);
-        let theme = theme::by_name(&settings.theme);
+        let themes = theme::load(|error| crate::launchlog::line(&error));
+        let theme = theme::by_name(&themes, &settings.theme);
         let (gl, gl_error) = match cc.gl.as_ref().map(|gl| SunburstGl::new(gl)) {
             Some(Ok(r)) => (Some(Arc::new(Mutex::new(r))), None),
             Some(Err(e)) => (None, Some(e)),
@@ -548,7 +549,7 @@ impl App {
             let _ = crate::ipc::serve(socket, move |request| crate::cli::answer(&s, request));
         }
         App {
-            themes: theme::all(),
+            themes,
             theme,
             sounds: Some(Sounds::new(Some(cc.egui_ctx.clone()))),
             gl,
@@ -711,6 +712,11 @@ impl App {
     fn fonts_for_names(&mut self, ctx: &egui::Context) {
         use crate::i18n::scripts_of;
         let mut scripts = self.volumes.iter().fold(0, |bits, v| bits | scripts_of(&v.name));
+        if matches!(self.modal, Some(Modal::Settings)) {
+            for theme in &self.themes {
+                scripts |= scripts_of(&theme.name);
+            }
+        }
         for s in self.sessions.iter_mut() {
             let t = s.tree.read().unwrap();
             // nodes are only ever appended: each name is checked once

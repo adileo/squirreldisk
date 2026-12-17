@@ -103,7 +103,32 @@ $ squirreldisk scan ~/Projects --depth 2 --top 3
 
 **Speaks your language.** SquirrelDisk is available in 25 languages, including English, 简体中文, हिन्दी, Español, Français, العربية, Português, Русский, Deutsch, 日本語, 한국어 and Italiano. It picks your system language automatically, and you can change it in Settings.
 
-**Make it yours.** Seven colour themes, optional sound effects, and an adjustable chart depth.
+**Make it yours.** Seven colour themes (or your own as a .json!), optional sound effects, and an adjustable chart depth.
+
+<details>
+<summary>Add a custom theme</summary>
+
+In **Settings → Theme**, click the folder icon. Save [Lagoon](assets/themes/lagoon.json) there or use this example as `mint.json`.
+
+```json
+{
+  "name": "Mint",
+  "base": "Nordic",
+  "accent": "#78E0B0",
+  "wheel": ["#30B4AB", "#A2E8AB", "#F8D67F", "#568CE3"]
+}
+```
+
+Click **Refresh** beside the folder icon and select your theme. Refresh also applies edits to the selected theme. SquirrelDisk reads the same folder on startup.
+
+Only `name` is required. Pick a unique name. Omitted values come from the named built-in `base`, which defaults to Hazelnut.
+
+- Use `#RRGGBB` for `bg_top`, `bg_bottom`, `surface`, `surface_hi`, `stroke`, `text`, `text_dim`, `text_faint`, `accent`, `accent2`, `danger`, `ok`, `warn` and `neutral`.
+- `wheel` is a nonempty list of chart colours. `depth_light` adjusts lightness per level from −1 to 1. `dark` selects dark or light controls (`true` or `false`).
+
+Themes live in the `themes` folder next to `settings.json`. Files load in filename order. Invalid files, files over 64 KiB and duplicate names are skipped. Refresh shows errors, and startup errors appear in `last-launch.log`.
+
+</details>
 
 <p align="center"><img src="screenshots/themes.gif" alt="Switching colour themes" width="860"></p>
 
