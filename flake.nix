@@ -9,34 +9,16 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       pname = "squirreldisk";
-      version = "2.5.1";
+      version = "2.7.0";
 
       src = pkgs.fetchurl {
         url = "https://github.com/adileo/squirreldisk/releases/download/v${version}/SquirrelDisk-x86_64.AppImage";
-        hash = "sha256-qcOtRW+zC9X8TUXmTnBKIN7ovfE7YvrZPF47ibjdsmc=";
+        hash = "sha256-OHHfDjI2GEXvhK/EKvpTJLp6O9Cifc20xztXi+pemWU=";
       };
 
       appimageContents = pkgs.appimageTools.extract {
         inherit pname version src;
       };
-
-      # v2.5.0 passes fontconfig's index straight to its font parser. FreeType
-      # stores a variable font's named instance in the upper bits; the parser
-      # only accepts the collection face index in the lower 16 bits.
-      fontMatcher = pkgs.writeShellScriptBin "fc-match" ''
-        if [[ "$#" -eq 3 && "$1" == -f && "$2" == $'%{file}\n%{index}' ]]; then
-          match="$(${pkgs.lib.getExe' pkgs.fontconfig "fc-match"} "$@")" || exit "$?"
-          fontFile="''${match%$'\n'*}"
-          fontIndex="''${match##*$'\n'}"
-          if [[ "$fontIndex" =~ ^[0-9]+$ ]]; then
-            printf '%s\n%d' "$fontFile" "$((fontIndex & 65535))"
-          else
-            printf '%s' "$match"
-          fi
-        else
-          exec ${pkgs.lib.getExe' pkgs.fontconfig "fc-match"} "$@"
-        fi
-      '';
 
       squirreldisk = pkgs.stdenvNoCC.mkDerivation {
         inherit pname version;
@@ -85,7 +67,7 @@
 
         postFixup = ''
           wrapProgram $out/bin/squirreldisk \
-            --prefix PATH : ${fontMatcher}/bin
+            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.fontconfig ]}
         '';
 
         meta = {
