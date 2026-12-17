@@ -1,8 +1,12 @@
 use eframe::egui::Color32;
+use std::sync::Arc;
+
+mod custom;
+pub use custom::{directory, load};
 
 #[derive(Clone, Debug)]
 pub struct Theme {
-    pub name: &'static str,
+    pub name: String,
     pub dark: bool,
     /// Window background (top / bottom of a vertical gradient).
     pub bg_top: Color32,
@@ -20,7 +24,7 @@ pub struct Theme {
     pub ok: Color32,
     pub warn: Color32,
     /// Cyclic gradient used to colour the sunburst by angle.
-    pub wheel: &'static [[u8; 3]],
+    pub wheel: Vec<[u8; 3]>,
     /// Colour of aggregates ("small files", hidden space).
     pub neutral: Color32,
     /// How much deeper rings get lighter (can be negative on light themes).
@@ -31,10 +35,10 @@ const fn c(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub fn all() -> Vec<Theme> {
+fn builtins() -> Vec<Theme> {
     vec![
         Theme {
-            name: "Hazelnut",
+            name: "Hazelnut".into(),
             dark: true,
             bg_top: c(0x2a, 0x1c, 0x3c),
             bg_bottom: c(0x1a, 0x12, 0x27),
@@ -49,7 +53,7 @@ pub fn all() -> Vec<Theme> {
             danger: c(0xe8, 0x3a, 0x4f),
             ok: c(0xa6, 0xe2, 0x2e),
             warn: c(0xff, 0xb3, 0x47),
-            wheel: &[
+            wheel: vec![
                 [0x39, 0x6b, 0xff], [0x8b, 0x4d, 0xff], [0xd9, 0x46, 0xef], [0xff, 0x4f, 0x9a], [0xff, 0x70, 0x5a],
                 [0xff, 0xb3, 0x47], [0xff, 0xe4, 0x5c], [0xb8, 0xf0, 0x4a], [0x4c, 0xe0, 0x6a], [0x2f, 0xd8, 0xc0],
                 [0x3a, 0xc8, 0xff],
@@ -58,7 +62,7 @@ pub fn all() -> Vec<Theme> {
             depth_light: 0.03,
         },
         Theme {
-            name: "Midnight Neon",
+            name: "Midnight Neon".into(),
             dark: true,
             bg_top: c(0x0d, 0x12, 0x24),
             bg_bottom: c(0x05, 0x07, 0x10),
@@ -73,7 +77,7 @@ pub fn all() -> Vec<Theme> {
             danger: c(0xff, 0x3b, 0x6b),
             ok: c(0x39, 0xff, 0x9c),
             warn: c(0xff, 0xc4, 0x00),
-            wheel: &[
+            wheel: vec![
                 [0x00, 0xe5, 0xff], [0x2f, 0x7b, 0xff], [0x7a, 0x3c, 0xff], [0xc9, 0x2e, 0xff], [0xff, 0x2e, 0xd1],
                 [0xff, 0x3b, 0x6b], [0xff, 0x8a, 0x00], [0xff, 0xe1, 0x00], [0x39, 0xff, 0x9c],
             ],
@@ -81,7 +85,7 @@ pub fn all() -> Vec<Theme> {
             depth_light: 0.03,
         },
         Theme {
-            name: "Autumn Forest",
+            name: "Autumn Forest".into(),
             dark: true,
             bg_top: c(0x1e, 0x2a, 0x22),
             bg_bottom: c(0x10, 0x18, 0x13),
@@ -96,7 +100,7 @@ pub fn all() -> Vec<Theme> {
             danger: c(0xd9, 0x4a, 0x38),
             ok: c(0x9c, 0xc9, 0x5a),
             warn: c(0xe8, 0xb0, 0x3a),
-            wheel: &[
+            wheel: vec![
                 [0x8a, 0x3b, 0x1f], [0xc2, 0x5a, 0x2a], [0xe0, 0x8e, 0x3a], [0xe8, 0xc0, 0x5a], [0xb8, 0xc4, 0x4a],
                 [0x6f, 0xa8, 0x4f], [0x3f, 0x8a, 0x5e], [0x5a, 0x7a, 0x3a], [0xa0, 0x5a, 0x3a],
             ],
@@ -104,7 +108,7 @@ pub fn all() -> Vec<Theme> {
             depth_light: 0.03,
         },
         Theme {
-            name: "Dracula",
+            name: "Dracula".into(),
             dark: true,
             bg_top: c(0x2c, 0x2e, 0x3e),
             bg_bottom: c(0x1e, 0x1f, 0x29),
@@ -119,7 +123,7 @@ pub fn all() -> Vec<Theme> {
             danger: c(0xff, 0x55, 0x55),
             ok: c(0x50, 0xfa, 0x7b),
             warn: c(0xf1, 0xfa, 0x8c),
-            wheel: &[
+            wheel: vec![
                 [0x8b, 0xe9, 0xfd], [0xbd, 0x93, 0xf9], [0xff, 0x79, 0xc6], [0xff, 0x55, 0x55], [0xff, 0xb8, 0x6c],
                 [0xf1, 0xfa, 0x8c], [0x50, 0xfa, 0x7b],
             ],
@@ -127,7 +131,7 @@ pub fn all() -> Vec<Theme> {
             depth_light: 0.03,
         },
         Theme {
-            name: "Nordic",
+            name: "Nordic".into(),
             dark: true,
             bg_top: c(0x34, 0x3b, 0x4a),
             bg_bottom: c(0x26, 0x2b, 0x36),
@@ -142,7 +146,7 @@ pub fn all() -> Vec<Theme> {
             danger: c(0xbf, 0x61, 0x6a),
             ok: c(0xa3, 0xbe, 0x8c),
             warn: c(0xeb, 0xcb, 0x8b),
-            wheel: &[
+            wheel: vec![
                 [0x5e, 0x81, 0xac], [0x81, 0xa1, 0xc1], [0x88, 0xc0, 0xd0], [0x8f, 0xbc, 0xbb], [0xa3, 0xbe, 0x8c],
                 [0xeb, 0xcb, 0x8b], [0xd0, 0x87, 0x70], [0xbf, 0x61, 0x6a], [0xb4, 0x8e, 0xad],
             ],
@@ -150,7 +154,7 @@ pub fn all() -> Vec<Theme> {
             depth_light: 0.03,
         },
         Theme {
-            name: "Sunset",
+            name: "Sunset".into(),
             dark: true,
             bg_top: c(0x3a, 0x1a, 0x2e),
             bg_bottom: c(0x1c, 0x0c, 0x1c),
@@ -165,7 +169,7 @@ pub fn all() -> Vec<Theme> {
             danger: c(0xff, 0x3d, 0x5e),
             ok: c(0xc6, 0xe3, 0x77),
             warn: c(0xff, 0xd1, 0x66),
-            wheel: &[
+            wheel: vec![
                 [0x5b, 0x2a, 0x86], [0x9a, 0x2f, 0x8e], [0xd9, 0x3b, 0x7a], [0xff, 0x5a, 0x5f], [0xff, 0x8c, 0x5a],
                 [0xff, 0xb8, 0x5c], [0xff, 0xe0, 0x7a], [0xff, 0xa6, 0x9e],
             ],
@@ -173,7 +177,7 @@ pub fn all() -> Vec<Theme> {
             depth_light: 0.03,
         },
         Theme {
-            name: "Paper",
+            name: "Paper".into(),
             dark: false,
             bg_top: c(0xfb, 0xf8, 0xf3),
             bg_bottom: c(0xee, 0xe9, 0xe0),
@@ -188,7 +192,7 @@ pub fn all() -> Vec<Theme> {
             danger: c(0xd6, 0x33, 0x3f),
             ok: c(0x4f, 0x9d, 0x4a),
             warn: c(0xd9, 0x96, 0x1c),
-            wheel: &[
+            wheel: vec![
                 [0x3f, 0x7c, 0xac], [0x6a, 0x5a, 0xcd], [0xb0, 0x4f, 0xb6], [0xe0, 0x5a, 0x7a], [0xe8, 0x7a, 0x3c],
                 [0xe8, 0xb4, 0x2c], [0x9c, 0xc0, 0x3a], [0x3f, 0xad, 0x6a], [0x2a, 0xa8, 0xa8],
             ],
@@ -198,9 +202,8 @@ pub fn all() -> Vec<Theme> {
     ]
 }
 
-pub fn by_name(name: &str) -> Theme {
-    let v = all();
-    v.iter().find(|t| t.name == name).cloned().unwrap_or_else(|| v[0].clone())
+pub fn by_name(themes: &[Arc<Theme>], name: &str) -> Arc<Theme> {
+    themes.iter().find(|t| t.name == name).unwrap_or(&themes[0]).clone()
 }
 
 // ---------------------------------------------------------------------------

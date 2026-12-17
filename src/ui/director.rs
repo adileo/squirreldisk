@@ -340,7 +340,7 @@ impl App {
                     true
                 }
                 Theme(name) => {
-                    self.theme = super::theme::by_name(name);
+                    self.theme = super::theme::by_name(&self.themes, name);
                     self.settings.theme = name.to_string();
                     true
                 }

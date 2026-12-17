@@ -1,7 +1,7 @@
 //! Custom modal dialogs.
 
 use super::app::{App, Modal, Target};
-use super::theme::{lerp_color, with_alpha, Theme};
+use super::theme::{self, lerp_color, with_alpha, Theme};
 use super::widgets::{self, bold, cr, display, font, BtnStyle, Icon};
 use crate::delete::Mode;
 use crate::i18n::{tr, tr_phase, tr_reason, trf};
@@ -344,9 +344,10 @@ impl App {
 
     fn settings_modal(&mut self, ctx: &egui::Context) -> Option<Modal> {
         let theme = self.theme.clone();
-        let themes = self.themes.clone();
+        let themes = &self.themes;
         let mut close = false;
-        let mut new_theme: Option<String> = None;
+        let mut new_theme = None;
+        let mut refresh_themes = false;
         let mut s = self.settings.clone();
         let upd = self.updater.state();
         let mut check_now = false;
@@ -373,17 +374,31 @@ impl App {
                 ui.set_clip_rect(body.intersect(ui.clip_rect()));
                 let top = body.top() + 8.0 - scroll;
                 let mut y = top;
-                ui.painter().text(Pos2::new(x0, y), Align2::LEFT_TOP, tr("THEME"), bold(11.0), theme.text_faint);
-                y += 20.0;
+                ui.painter().text(Pos2::new(x0, y + 12.0), Align2::LEFT_CENTER, tr("THEME"), bold(11.0), theme.text_faint);
+                let folder = Rect::from_min_size(Pos2::new(x0 + w - 54.0, y), Vec2::splat(24.0));
+                if widgets::icon_button(ui, folder, Id::new("themes-folder"), Icon::Folder, &theme, true).on_hover_text(tr("Open themes folder")).clicked() {
+                    if let Some(dir) = theme::directory() {
+                        match std::fs::create_dir_all(&dir) {
+                            Ok(()) => super::app::os_open(&dir.to_string_lossy(), false),
+                            Err(e) => self.toasts.push(e.to_string(), theme.danger),
+                        }
+                    }
+                }
+                let refresh = folder.translate(Vec2::new(30.0, 0.0));
+                refresh_themes = widgets::icon_button(ui, refresh, Id::new("themes-refresh"), Icon::Refresh, &theme, true).on_hover_text(tr("Refresh")).clicked();
+                y += 30.0;
                 let cols = 4;
                 let gap = 10.0;
                 let tw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
                 let th = 76.0;
                 for (k, t) in themes.iter().enumerate() {
                     let r = Rect::from_min_size(Pos2::new(x0 + (k % cols) as f32 * (tw + gap), y + (k / cols) as f32 * (th + gap)), Vec2::new(tw, th));
+                    if !ui.is_rect_visible(r) {
+                        continue;
+                    }
                     mark(format!("theme:{}", t.name), r);
                     if theme_swatch(ui, r, t, t.name == theme.name, self.time).clicked() {
-                        new_theme = Some(t.name.to_string());
+                        new_theme = Some(t.clone());
                     }
                 }
                 y += ((themes.len() + cols - 1) / cols) as f32 * (th + gap) + 12.0;
@@ -651,9 +666,19 @@ impl App {
         if rings_changed {
             self.sfx(Sfx::Blip);
         }
-        if let Some(n) = new_theme {
-            s.theme = n.clone();
-            self.theme = super::theme::by_name(&n);
+        if refresh_themes {
+            self.themes = theme::load(|error| self.toasts.push(error, theme.danger));
+            self.theme = theme::by_name(&self.themes, &s.theme);
+            // An edited theme keeps its name, which also keys both chart layouts.
+            self.applied_theme.clear();
+            for session in &mut self.sessions {
+                session.layout_sig.4.clear();
+                session.treemap.sig = None;
+            }
+        }
+        if let Some(t) = new_theme {
+            s.theme = t.name.clone();
+            self.theme = t;
             self.sfx(Sfx::Blip);
         }
         if s.folder_menu != self.settings.folder_menu {
@@ -1019,7 +1044,7 @@ impl App {
 
 /// Mini preview of a theme: its background with a tiny sunburst.
 fn theme_swatch(ui: &mut Ui, r: Rect, t: &Theme, selected: bool, time: f64) -> egui::Response {
-    let id = Id::new(("swatch", t.name));
+    let id = Id::new(("swatch", &t.name));
     let resp = ui.interact(r, id, Sense::click());
     let h = ui.ctx().animate_bool_with_time(id.with("h"), resp.hovered(), 0.12);
     let s = ui.ctx().animate_bool_with_time(id.with("s"), selected, 0.15);
@@ -1060,7 +1085,9 @@ fn theme_swatch(ui: &mut Ui, r: Rect, t: &Theme, selected: bool, time: f64) -> e
         let y = rr.top() + 18.0 + k as f32 * 10.0;
         p.rect_filled(Rect::from_min_size(Pos2::new(rr.left() + 62.0, y), Vec2::new(rr.width() - 76.0 - k as f32 * 8.0, 4.0)), cr(2.0), with_alpha(t.text_dim, 0.5));
     }
-    p.text(Pos2::new(rr.left() + 10.0, rr.bottom() - 13.0), Align2::LEFT_CENTER, t.name, bold(11.5), t.text);
+    let label = widgets::truncate(p, &t.name, &bold(11.5), rr.width() - 20.0);
+    let resp = if label != t.name { resp.on_hover_text(&t.name) } else { resp };
+    p.text(Pos2::new(rr.left() + 10.0, rr.bottom() - 13.0), Align2::LEFT_CENTER, label, bold(11.5), t.text);
     p.rect_stroke(rr, cr(12.0), Stroke::new(1.0 + 1.5 * s, lerp_color(with_alpha(t.stroke, 0.8), t.accent, s.max(h * 0.5))), egui::StrokeKind::Inside);
     resp
 }
