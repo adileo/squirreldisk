@@ -454,8 +454,9 @@ pub fn install_fonts(ctx: &egui::Context, lang: &str, all_scripts: bool) {
     let mut codes: Vec<&str> = vec![lang];
     let mut seen = vec![crate::i18n::lang(lang).script];
     for l in crate::i18n::LANGS.iter() {
-        // Windows has no font covering both Chinese and Japanese (Yu Gothic
-        // lacks simplified forms like 简, YaHei lacks some kana): load both
+        // Windows has no font covering Chinese and Japanese together (Yu Gothic
+        // lacks simplified forms like 简, YaHei lacks some kana and uses
+        // mainland glyph shapes): load each CJK language's font
         let windows_cjk = cfg!(windows) && l.script == crate::i18n::Script::Cjk && !codes.contains(&l.code);
         if (all_scripts || name_scripts & l.script.bit() != 0) && (!seen.contains(&l.script) || windows_cjk) {
             seen.push(l.script);

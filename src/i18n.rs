@@ -80,10 +80,11 @@ macro_rules! lang {
     };
 }
 
-/// The 25 most spoken languages (plus English as the source).
-pub const LANGS: [Lang; 25] = [
+/// The 26 most spoken languages (plus English as the source).
+pub const LANGS: [Lang; 26] = [
     Lang { code: "en", native: "English", script: Script::Latin, json: "{}" },
     lang!("zh", "简体中文", Cjk),
+    lang!("zh-TW", "繁體中文", Cjk),
     lang!("hi", "हिन्दी", Devanagari),
     lang!("es", "Español", Latin),
     lang!("fr", "Français", Latin),
@@ -116,11 +117,32 @@ struct Current {
 
 static CURRENT: RwLock<Option<Current>> = RwLock::new(None);
 
-pub fn lang(code: &str) -> &'static Lang {
-    LANGS.iter().find(|l| l.code == code).unwrap_or(&LANGS[0])
+/// Maps a locale or language tag (`zh-Hant-TW`, `zh_TW.UTF-8`, `en-US`) to a
+/// supported code. Traditional Chinese locales (`zh-TW`, `zh-HK`, `zh-Hant`)
+/// become `zh-TW`; other Chinese locales stay `zh`.
+fn canonical_code(raw: &str) -> String {
+    let first = raw.split([':', ';']).next().unwrap_or(raw).trim();
+    let tag = first.split(['.', '@']).next().unwrap_or(first);
+    let lower = tag.replace('_', "-").to_lowercase();
+    if lower == "zh" || lower.starts_with("zh-") {
+        let parts: Vec<&str> = lower.split('-').collect();
+        if parts.iter().any(|p| *p == "hans") {
+            return "zh".into();
+        }
+        if parts.iter().any(|p| matches!(*p, "hant" | "tw" | "hk" | "mo")) {
+            return "zh-TW".into();
+        }
+        return "zh".into();
+    }
+    lower.chars().take(2).collect()
 }
 
-/// Two-letter language of the OS UI, if we support it.
+pub fn lang(code: &str) -> &'static Lang {
+    let canon = canonical_code(code);
+    LANGS.iter().find(|l| l.code == canon).unwrap_or(&LANGS[0])
+}
+
+/// Language of the OS UI, if we support it.
 pub fn system_language() -> &'static str {
     let from_env = ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
         .iter()
@@ -141,8 +163,7 @@ pub fn system_language() -> &'static str {
     if raw.is_none() {
         raw = windows_ui_language();
     }
-    let code = raw.map(|r| r.chars().take(2).collect::<String>().to_lowercase()).unwrap_or_default();
-    lang(&code).code
+    raw.as_deref().map(|r| lang(r).code).unwrap_or("en")
 }
 
 #[cfg(windows)]
@@ -258,11 +279,18 @@ fn fontconfig_collection_index(index: &str) -> u32 {
 /// A system font that covers the script of `code`, as (bytes, index in collection).
 /// Loaded at runtime so the app doesn't have to ship tens of MB of fonts.
 pub fn system_font(code: &str) -> Option<(Vec<u8>, u32)> {
+    let code = lang(code).code;
     let script = lang(code).script;
     if matches!(script, Script::Latin | Script::Cyrillic) {
         return None; // covered by the bundled fonts
     }
     let candidates: &[&str] = match (cfg!(target_os = "macos"), cfg!(windows), script) {
+        (true, _, Script::Cjk) if code == "zh-TW" => &[
+            // Heiti TC is face 0 of this collection; Songti TC is face 2.
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/System/Library/Fonts/Supplemental/Songti.ttc",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        ],
         (true, _, Script::Cjk) => &["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"],
         (true, _, Script::Hangul) => &["/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/AppleSDGothicNeo.ttc"],
         (true, _, Script::Arabic) => &["/System/Library/Fonts/GeezaPro.ttc", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"],
@@ -272,6 +300,7 @@ pub fn system_font(code: &str) -> Option<(Vec<u8>, u32)> {
         (true, _, Script::Tamil) => &["/System/Library/Fonts/Supplemental/Tamil Sangam MN.ttc", "/System/Library/Fonts/Supplemental/Tamil MN.ttc"],
         (true, _, Script::Thai) => &["/System/Library/Fonts/ThonburiUI.ttc", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"],
         (_, true, Script::Cjk) if code == "ja" => &["C:\\Windows\\Fonts\\YuGothM.ttc", "C:\\Windows\\Fonts\\meiryo.ttc", "C:\\Windows\\Fonts\\msgothic.ttc"],
+        (_, true, Script::Cjk) if code == "zh-TW" => &["C:\\Windows\\Fonts\\msjh.ttc", "C:\\Windows\\Fonts\\mingliu.ttc"],
         (_, true, Script::Cjk) => &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\simsun.ttc"],
         (_, true, Script::Hangul) => &["C:\\Windows\\Fonts\\malgun.ttf", "C:\\Windows\\Fonts\\gulim.ttc"],
         (_, true, Script::Arabic) => &["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\tahoma.ttf"],
@@ -281,12 +310,14 @@ pub fn system_font(code: &str) -> Option<(Vec<u8>, u32)> {
     };
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            return Some((bytes, 0));
+            let index = if path.ends_with("Songti.ttc") { 2 } else { 0 };
+            return Some((bytes, index));
         }
     }
     // Linux (and anything else): ask fontconfig.
     let fc_lang = match code {
         "zh" => "zh-cn",
+        "zh-TW" => "zh-tw",
         other => other,
     };
     let out = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", &format!(":lang={fc_lang}")]).output().ok()?;
@@ -361,6 +392,21 @@ mod tests {
     fn fallback_is_english() {
         assert_eq!(resolve("xx"), "en");
         assert_eq!(lang("it").native, "Italiano");
+    }
+
+    #[test]
+    fn traditional_chinese_locales_map_to_zh_tw() {
+        assert_eq!(lang("zh-TW").native, "繁體中文");
+        assert_eq!(lang("zh-Hant").code, "zh-TW");
+        assert_eq!(lang("zh_TW.UTF-8").code, "zh-TW");
+        assert_eq!(lang("zh-HK").code, "zh-TW");
+        assert_eq!(lang("zh-MO").code, "zh-TW");
+        assert_eq!(lang("zh-Hant-TW").code, "zh-TW");
+        assert_eq!(lang("zh-CN").code, "zh");
+        assert_eq!(lang("zh-Hans").code, "zh");
+        assert_eq!(lang("zh-Hans-TW").code, "zh");
+        assert_eq!(resolve("zh-TW"), "zh-TW");
+        assert_eq!(resolve("zh_TW:zh"), "zh-TW");
     }
 
     #[test]

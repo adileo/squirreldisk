@@ -101,7 +101,7 @@ $ squirreldisk scan ~/Projects --depth 2 --top 3
 
 **Light on your machine.** The app is about 8 MB, starts instantly, and maps millions of files with a small amount of memory. It runs smoothly on older computers too.
 
-**Speaks your language.** SquirrelDisk is available in 25 languages, including English, 简体中文, हिन्दी, Español, Français, العربية, Português, Русский, Deutsch, 日本語, 한국어 and Italiano. It picks your system language automatically, and you can change it in Settings.
+**Speaks your language.** SquirrelDisk is available in 26 languages, including English, 简体中文, 繁體中文, हिन्दी, Español, Français, العربية, Português, Русский, Deutsch, 日本語, 한국어 and Italiano. It picks your system language automatically, and you can change it in Settings.
 
 **Make it yours.** Seven colour themes, optional sound effects, and an adjustable chart depth.
 
@@ -141,7 +141,7 @@ On Linux you also need the ALSA, X11 and Wayland development packages (`libasoun
 
 SquirrelDisk is designed, written and maintained by one developer. I use AI tools as an assistant in a few specific areas, and I review every change myself:
 
-- **Translations.** AI helped me translate the app into 25 languages, which I couldn't have done on my own.
+- **Translations.** AI helped me translate the app into 26 languages, which I couldn't have done on my own.
 - **Interface polish.** Fine-tuning animations and interactions, and building parts of the website.
 - **Issues and replies.** Phrasing answers more clearly in English, and in some routine cases posting them automatically. Either way, every reply goes through me.
 - **Chores.** Small refactors, build tweaks and similar mechanical changes.
