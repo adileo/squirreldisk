@@ -617,7 +617,7 @@ impl Thumbs {
         if let Some(t) = self.tex.get(&id) {
             return t.as_ref().map(|(t, a)| (t.id(), *a));
         }
-        if !cfg!(target_os = "macos") || !self.asked.insert(id) {
+        if !self.asked.insert(id) {
             return None;
         }
         if !self.started {
@@ -665,7 +665,11 @@ fn thumb_worker(q: Arc<ThumbQueue>) {
                 todo = q.cv.wait(todo).unwrap();
             }
         };
+        #[cfg(target_os = "macos")]
         let img = quicklook(&path, id);
+        #[cfg(not(target_os = "macos"))]
+        let img = None;
+        let img = img.or_else(|| image_thumbnail(&path));
         q.done.lock().unwrap().push((id, img));
         if let Some(ctx) = q.ctx.lock().unwrap().as_ref() {
             ctx.request_repaint();
@@ -673,6 +677,38 @@ fn thumb_worker(q: Arc<ThumbQueue>) {
     }
 }
 
+fn image_thumbnail(path: &str) -> Option<egui::ColorImage> {
+    const MAX_FILE_BYTES: u64 = 128 << 20;
+    if std::fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    image_thumbnail_bytes(&bytes)
+}
+
+fn image_thumbnail_bytes(bytes: &[u8]) -> Option<egui::ColorImage> {
+    const MAX_FILE_BYTES: usize = 128 << 20;
+    const MAX_SIDE: u32 = 16_384;
+    const MAX_DECODED_BYTES: u64 = 256 << 20;
+
+    if bytes.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let format = image::guess_format(bytes).ok()?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Gif) {
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    reader.limits(limits);
+    let img = reader.decode().ok()?.thumbnail(960, 720).to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
+}
+
+#[cfg(target_os = "macos")]
 fn quicklook(path: &str, id: u32) -> Option<egui::ColorImage> {
     let dir = std::env::temp_dir().join(format!("squirreldisk-thumbs-{}", std::process::id())).join(id.to_string());
     std::fs::create_dir_all(&dir).ok()?;
@@ -2263,5 +2299,20 @@ mod tests {
         // shown with its whole path
         assert_eq!(DupesUi::shown(&d.groups[gi].copies[2], "IMG_1.HEIC"), "/p/Backup");
         assert_eq!(DupesUi::shown(&d.groups[gi].copies[2], "other.HEIC"), "/p/Backup/IMG_1.HEIC");
+    }
+
+    #[test]
+    fn image_thumbnail_decodes_and_scales_supported_images() {
+        let img = image::RgbaImage::from_pixel(1200, 600, image::Rgba([40, 80, 120, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+
+        let thumbnail = image_thumbnail_bytes(bytes.get_ref()).unwrap();
+        assert_eq!(thumbnail.size, [960, 480]);
+    }
+
+    #[test]
+    fn image_thumbnail_rejects_non_image_data() {
+        assert!(image_thumbnail_bytes(b"not an image").is_none());
     }
 }
